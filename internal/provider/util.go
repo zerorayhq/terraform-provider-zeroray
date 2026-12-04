@@ -101,7 +101,9 @@ func timeValue(t *time.Time) types.String {
 	if t == nil {
 		return types.StringNull()
 	}
-	return types.StringValue(t.UTC().Format(time.RFC3339Nano))
+	// The API answers writes with nanoseconds and reads with the
+	// microseconds PostgreSQL stores; state keeps microseconds.
+	return types.StringValue(t.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano))
 }
 
 func idValue(id *adminapi.ResourceId) types.String {
