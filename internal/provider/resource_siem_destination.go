@@ -258,12 +258,13 @@ func (r *siemDestinationResource) Create(ctx context.Context, req resource.Creat
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	res, err := r.c.api.CreateSiemDestinationWithResponse(ctx, body)
-	if err = check("create SIEM destination", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create SIEM destination", fmt.Sprintf("SIEM destination %q", plan.Name.ValueString()), err)
+	rsp, err := r.c.api.CreateSiemDestination(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.SiemDestination]("create SIEM destination", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create SIEM destination", fmt.Sprintf("SIEM destination %q", plan.Name.ValueString()), ref, err)
 		return
 	}
-	plan.fill(ctx, res.JSON201, &resp.Diagnostics)
+	plan.fill(ctx, created, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

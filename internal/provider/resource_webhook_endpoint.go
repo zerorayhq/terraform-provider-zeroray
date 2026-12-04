@@ -177,12 +177,13 @@ func (r *webhookEndpointResource) Create(ctx context.Context, req resource.Creat
 	if v := strPtr(plan.InboundAuth); v != nil {
 		body.InboundAuth = ptr(adminapi.WebhookEndpointCreateInboundAuth(*v))
 	}
-	res, err := r.c.api.CreateWebhookEndpointWithResponse(ctx, body)
-	if err = check("create webhook endpoint", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create webhook endpoint", fmt.Sprintf("webhook endpoint %q", plan.Name.ValueString()), err)
+	rsp, err := r.c.api.CreateWebhookEndpoint(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.WebhookEndpoint]("create webhook endpoint", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create webhook endpoint", fmt.Sprintf("webhook endpoint %q", plan.Name.ValueString()), ref, err)
 		return
 	}
-	plan.fill(res.JSON201)
+	plan.fill(created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -233,6 +234,10 @@ func (r *webhookEndpointResource) Update(ctx context.Context, req resource.Updat
 		resp.Diagnostics.AddError("Invalid webhook endpoint ID", err.Error())
 		return
 	}
+	if !requireWriteOnly(&resp.Diagnostics, "hmac_secret_wo_version", "hmac_secret_wo", "",
+		plan.HMACSecretWOVersion, state.HMACSecretWOVersion, !cfg.HMACSecretWO.IsNull()) {
+		return
+	}
 	var body adminapi.WebhookEndpointUpdate
 	changed := false
 	if !plan.Name.Equal(state.Name) {
@@ -272,8 +277,8 @@ func (r *webhookEndpointResource) Update(ctx context.Context, req resource.Updat
 		}
 		e = res.JSON200
 	} else {
-		// Only hmac_secret_wo_version changed without a secret in the
-		// configuration: nothing to send.
+		// Nothing to send (a new hmac_secret_wo_version always sends the
+		// secret, so this is not reached in practice).
 		res, err := r.c.api.GetWebhookEndpointWithResponse(ctx, id)
 		if err = check("read webhook endpoint", err, res, http.StatusOK); err != nil {
 			addAPIError(&resp.Diagnostics, "Cannot read webhook endpoint", state.what(), err)

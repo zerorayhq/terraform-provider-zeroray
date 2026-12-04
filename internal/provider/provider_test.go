@@ -46,32 +46,39 @@ func TestMain(m *testing.M) {
 func fakeProviderConfig(f *fakeAPI) string {
 	return fmt.Sprintf(`
 provider "zeroray" {
-  endpoint  = %q
-  api_token = %q
+  endpoint            = %q
+  api_token           = %q
+  allow_insecure_http = true
 }
 `, f.URL(), fakeToken)
 }
 
 func TestNormalizeEndpoint(t *testing.T) {
 	cases := map[string]string{
-		"https://admin.example.com":                  "https://admin.example.com/api/admin/v1",
-		"https://admin.example.com/":                 "https://admin.example.com/api/admin/v1",
-		"https://admin.example.com/api/admin/v1":     "https://admin.example.com/api/admin/v1",
-		"https://admin.example.com/api/admin/v1/":    "https://admin.example.com/api/admin/v1",
-		"https://localhost:18444":                    "https://localhost:18444/api/admin/v1",
-		"https://example.com/zeroray":                "https://example.com/zeroray/api/admin/v1",
-		"http://127.0.0.1:8080/zeroray/api/admin/v1": "http://127.0.0.1:8080/zeroray/api/admin/v1",
+		"https://admin.example.com":               "https://admin.example.com/api/admin/v1",
+		"https://admin.example.com/":              "https://admin.example.com/api/admin/v1",
+		"https://admin.example.com/api/admin/v1":  "https://admin.example.com/api/admin/v1",
+		"https://admin.example.com/api/admin/v1/": "https://admin.example.com/api/admin/v1",
+		"https://localhost:18444":                 "https://localhost:18444/api/admin/v1",
+		"https://example.com/zeroray":             "https://example.com/zeroray/api/admin/v1",
 	}
 	for in, want := range cases {
-		got, err := normalizeEndpoint(in)
+		got, err := normalizeEndpoint(in, false)
 		if err != nil || got != want {
 			t.Errorf("normalizeEndpoint(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"admin.example.com", "ftp://x", "https://", "https://x/?a=b"} {
-		if _, err := normalizeEndpoint(bad); err == nil {
+	for _, bad := range []string{"admin.example.com", "ftp://x", "https://", "https://x/?a=b", "http://admin.example.com"} {
+		if _, err := normalizeEndpoint(bad, false); err == nil {
 			t.Errorf("normalizeEndpoint(%q) accepted an invalid endpoint", bad)
 		}
+	}
+	// http only with the explicit opt-in.
+	if got, err := normalizeEndpoint("http://127.0.0.1:8080/zeroray", true); err != nil || got != "http://127.0.0.1:8080/zeroray/api/admin/v1" {
+		t.Errorf("normalizeEndpoint(http, allowHTTP) = %q, %v", got, err)
+	}
+	if _, err := normalizeEndpoint("http://127.0.0.1:8080", false); err == nil || !strings.Contains(err.Error(), "allow_insecure_http") {
+		t.Errorf("an http endpoint without the opt-in must name allow_insecure_http: %v", err)
 	}
 }
 

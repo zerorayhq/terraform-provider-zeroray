@@ -8,11 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"path"
 	"reflect"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	tfpath "github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 
 	"github.com/zerorayhq/terraform-provider-zeroray/internal/adminapi"
 )
@@ -87,12 +93,78 @@ func check(op string, err error, res any, want int) error {
 	if resp.StatusCode == want {
 		return nil
 	}
+	return apiErrorFrom(op, resp, body)
+}
+
+// apiErrorFrom builds the *apiError of a response with an unexpected
+// status, with its problem details when it has any.
+func apiErrorFrom(op string, resp *http.Response, body []byte) *apiError {
 	e := &apiError{Op: op, Status: resp.StatusCode, Body: string(body)}
 	var p adminapi.Problem
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/problem+json") && json.Unmarshal(body, &p) == nil && p.Title != "" {
 		e.Problem = &p
 	}
 	return e
+}
+
+// createdRef identifies an object the Admin API created although its 201
+// response could not be decoded: the ID from the body or the Location
+// header, and the ETag header.
+type createdRef struct{ ID, ETag string }
+
+// createObject decodes the 201 response of a create call made with the
+// generated client's plain method. When the object was created but the
+// body cannot be decoded, it returns the object's reference (if the
+// response names it) with the error, so that the resource can record it
+// in state instead of losing track of it.
+func createObject[T any](op string, resp *http.Response, err error) (*T, *createdRef, error) {
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", op, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: reading the response: %w", op, err)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		return nil, nil, apiErrorFrom(op, resp, body)
+	}
+	var v T
+	derr := json.Unmarshal(body, &v)
+	if derr == nil {
+		return &v, nil, nil
+	}
+	ref := &createdRef{ETag: resp.Header.Get("ETag")}
+	var idOnly struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(body, &idOnly) == nil && idOnly.ID != "" {
+		ref.ID = idOnly.ID
+	} else if loc := resp.Header.Get("Location"); loc != "" {
+		ref.ID = path.Base(loc)
+	}
+	if _, perr := uuid.Parse(ref.ID); perr != nil {
+		ref.ID = ""
+	}
+	return nil, ref, fmt.Errorf("%s: ZeroRay answered 201 Created, but the response cannot be decoded: %w", op, derr)
+}
+
+// recordCreated reports a create whose response could not be decoded.
+// When the response named the new object, its ID and ETag are written to
+// the state, which OpenTofu then keeps as tainted: the next apply reads
+// and replaces the object instead of creating a second one.
+func recordCreated(ctx context.Context, state *tfsdk.State, diags *diag.Diagnostics, what string, ref *createdRef, err error) {
+	if ref == nil || ref.ID == "" {
+		diags.AddError("Cannot create "+what, err.Error()+"\n\nThe object may have been created. Look it up in "+
+			"ZeroRay and import it, or delete it, before applying again.")
+		return
+	}
+	diags.Append(state.SetAttribute(ctx, tfpath.Root("id"), ref.ID)...)
+	if ref.ETag != "" {
+		diags.Append(state.SetAttribute(ctx, tfpath.Root("etag"), ref.ETag)...)
+	}
+	diags.AddError("Cannot create "+what, fmt.Sprintf("%s\n\nZeroRay created it with ID %s. The ID is recorded in "+
+		"the state and the resource is marked as tainted, so the next apply replaces it.", err, ref.ID))
 }
 
 func statusOf(err error) int {
@@ -165,4 +237,15 @@ func listAll[T any](ctx context.Context, fetch func(ctx context.Context, cursor 
 		cursor = next
 	}
 	return nil, errors.New("list did not end after 10000 pages")
+}
+
+// createFailed reports a failed create: an object created without a
+// readable response is recorded (recordCreated), any other error becomes
+// a diagnostic.
+func createFailed(ctx context.Context, resp *resource.CreateResponse, summary, what string, ref *createdRef, err error) {
+	if ref != nil {
+		recordCreated(ctx, &resp.State, &resp.Diagnostics, what, ref, err)
+		return
+	}
+	addAPIError(&resp.Diagnostics, summary, what, err)
 }

@@ -139,7 +139,7 @@ Optional:
 Optional:
 
 - `mode` (String) `prompt` (default) asks the user; `stored` uses the stored credentials.
-- `username` (String) Stored user name.
+- `username` (String) Stored user name. Kept when unset; it cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).
 
 Read-Only:
 
@@ -152,7 +152,7 @@ Read-Only:
 
 Optional:
 
-- `domain` (String) Windows domain.
+- `domain` (String) Windows domain. Kept when unset; it cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).
 - `ignore_certificate` (Boolean) Ignore the RDP server's certificate. Defaults to `false`.
 - `security` (String) RDP security mode. Defaults to `nla`.
 
@@ -163,7 +163,7 @@ Optional:
 Optional:
 
 - `mode` (String) `off` (default), `on`, or `required` (the session does not start, or ends, when recording fails).
-- `retention_days` (Number) Retention of this application's recordings; unset uses the settings default.
+- `retention_days` (Number) Retention of this application's recordings; null uses the settings default. Kept when unset; it cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).
 
 ## Import
 

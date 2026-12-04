@@ -17,10 +17,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -130,7 +130,11 @@ func (r *applicationResource) Metadata(_ context.Context, req resource.MetadataR
 }
 
 func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	// Attributes nested in the kept objects are all computed: OpenTofu
+	// drops a prior object whose optional-only attributes hold values when
+	// the object is not configured, which would plan a change on every run.
 	keepObject := []planmodifier.Object{objectplanmodifier.UseStateForUnknown()}
+	keepString := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A published application: an HTTP(S) application at `<slug>.<base domain>` or a remote " +
 			"access application (RDP, VNC, SSH, telnet) opened from the portal. Rays of `ray_group_id` dial the target. " +
@@ -204,37 +208,37 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				MarkdownDescription: "Options for protocols `http` and `https`; rejected for other protocols.",
 				Attributes: map[string]schema.Attribute{
 					"tls_verify": schema.BoolAttribute{
-						Optional: true, Computed: true, Default: booldefault.StaticBool(true),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(true)},
 						MarkdownDescription: "Verify the target's certificate for protocol `https` (FR-ACC-07). Defaults to `true`.",
 					},
 					"ca_bundle_pem": schema.StringAttribute{
-						Optional:      true,
+						Optional: true, Computed: true,
 						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
 						MarkdownDescription: "Trust bundle for the target that replaces the settings' upstream bundle. It cannot be cleared in place " +
 							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.",
 					},
 					"tls_server_name": schema.StringAttribute{
-						Optional:      true,
+						Optional: true, Computed: true,
 						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
 						MarkdownDescription: "Server name sent in TLS to the target. It cannot be cleared in place " +
 							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.",
 					},
 					"request_timeout_seconds": schema.Int64Attribute{
-						Optional: true, Computed: true, Default: int64default.StaticInt64(60),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{defaultInt64IfParentSet(60)},
 						Validators:          []validator.Int64{int64validator.Between(1, 3600)},
 						MarkdownDescription: "Request timeout toward the target. Defaults to 60.",
 					},
 					"max_request_body_bytes": schema.Int64Attribute{
-						Optional: true, Computed: true, Default: int64default.StaticInt64(104857600),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{defaultInt64IfParentSet(104857600)},
 						Validators:          []validator.Int64{int64validator.AtLeast(0)},
 						MarkdownDescription: "Largest request body accepted. Defaults to 104857600 (100 MiB).",
 					},
 					"identity_headers": schema.BoolAttribute{
-						Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(false)},
 						MarkdownDescription: "Send `X-Zeroray-User` and `X-Zeroray-Groups` to the target. Defaults to `false`.",
 					},
 					"preserve_host": schema.BoolAttribute{
-						Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(false)},
 						MarkdownDescription: "Send the public host name as `Host` instead of the target host. Defaults to `false`.",
 					},
 				},
@@ -246,11 +250,11 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				MarkdownDescription: "Options for protocols `rdp`, `vnc`, `ssh` and `telnet`; rejected for `http` and `https`.",
 				Attributes: map[string]schema.Attribute{
 					"clipboard": schema.BoolAttribute{
-						Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(false)},
 						MarkdownDescription: "Allow the clipboard (FR-ACC-05). Defaults to `false`.",
 					},
 					"file_transfer": schema.BoolAttribute{
-						Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+						Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(false)},
 						MarkdownDescription: "Allow file transfer (FR-ACC-05). Defaults to `false`.",
 					},
 					"credentials": schema.SingleNestedAttribute{
@@ -259,13 +263,14 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 							"`credentials_*_wo` attributes of the resource.",
 						Attributes: map[string]schema.Attribute{
 							"mode": schema.StringAttribute{
-								Optional: true, Computed: true, Default: stringdefault.StaticString("prompt"),
+								Optional: true, Computed: true, PlanModifiers: []planmodifier.String{defaultStringIfParentSet("prompt")},
 								Validators:          []validator.String{stringvalidator.OneOf("prompt", "stored")},
 								MarkdownDescription: "`prompt` (default) asks the user; `stored` uses the stored credentials.",
 							},
 							"username": schema.StringAttribute{
-								Optional:            true,
-								MarkdownDescription: "Stored user name.",
+								Optional: true, Computed: true, PlanModifiers: keepString,
+								MarkdownDescription: "Stored user name. Kept when unset; it cannot be cleared in place " +
+									"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).",
 							},
 							"password_set": schema.BoolAttribute{
 								Computed:            true,
@@ -282,16 +287,17 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 						MarkdownDescription: "RDP options.",
 						Attributes: map[string]schema.Attribute{
 							"security": schema.StringAttribute{
-								Optional: true, Computed: true, Default: stringdefault.StaticString("nla"),
+								Optional: true, Computed: true, PlanModifiers: []planmodifier.String{defaultStringIfParentSet("nla")},
 								Validators:          []validator.String{stringvalidator.OneOf("any", "nla", "tls", "rdp")},
 								MarkdownDescription: "RDP security mode. Defaults to `nla`.",
 							},
 							"domain": schema.StringAttribute{
-								Optional:            true,
-								MarkdownDescription: "Windows domain.",
+								Optional: true, Computed: true, PlanModifiers: keepString,
+								MarkdownDescription: "Windows domain. Kept when unset; it cannot be cleared in place " +
+									"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).",
 							},
 							"ignore_certificate": schema.BoolAttribute{
-								Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+								Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(false)},
 								MarkdownDescription: "Ignore the RDP server's certificate. Defaults to `false`.",
 							},
 						},
@@ -301,15 +307,18 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 						MarkdownDescription: "Session recording (FR-REC-01).",
 						Attributes: map[string]schema.Attribute{
 							"mode": schema.StringAttribute{
-								Optional: true, Computed: true, Default: stringdefault.StaticString("off"),
+								Optional: true, Computed: true, PlanModifiers: []planmodifier.String{defaultStringIfParentSet("off")},
 								Validators: []validator.String{stringvalidator.OneOf("off", "on", "required")},
 								MarkdownDescription: "`off` (default), `on`, or `required` (the session does not start, or ends, " +
 									"when recording fails).",
 							},
 							"retention_days": schema.Int64Attribute{
-								Optional:            true,
-								Validators:          []validator.Int64{int64validator.Between(1, 3650)},
-								MarkdownDescription: "Retention of this application's recordings; unset uses the settings default.",
+								Optional: true, Computed: true,
+								PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+								Validators:    []validator.Int64{int64validator.Between(1, 3650)},
+								MarkdownDescription: "Retention of this application's recordings; null uses the settings default. " +
+									"Kept when unset; it cannot be cleared in place " +
+									"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).",
 							},
 						},
 					},
@@ -359,10 +368,20 @@ func (r *applicationResource) ModifyPlan(ctx context.Context, req resource.Modif
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
-	if resp.Diagnostics.HasError() || plan.Protocol.IsUnknown() {
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	if isHTTPProtocol(plan.Protocol.ValueString()) == isHTTPProtocol(state.Protocol.ValueString()) {
+	// Sending credentials changes password_set and private_key_set, which
+	// the plan would otherwise keep from the state (the credentials object
+	// uses UseStateForUnknown when it is not configured).
+	if writeOnlyVersionChanged(plan.CredentialsVersion, state.CredentialsVersion) && secretsFrom(cfg).any() {
+		if rm := objectAs[appRemoteModel](ctx, plan.Remote, &resp.Diagnostics); rm != nil && !rm.Credentials.IsNull() && !rm.Credentials.IsUnknown() {
+			for _, a := range []string{"password_set", "private_key_set"} {
+				resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("remote").AtName("credentials").AtName(a), types.BoolUnknown())...)
+			}
+		}
+	}
+	if plan.Protocol.IsUnknown() || isHTTPProtocol(plan.Protocol.ValueString()) == isHTTPProtocol(state.Protocol.ValueString()) {
 		return
 	}
 	if cfg.HTTP.IsNull() {
@@ -536,12 +555,13 @@ func (r *applicationResource) Create(ctx context.Context, req resource.CreateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	res, err := r.c.api.CreateApplicationWithResponse(ctx, body)
-	if err = check("create application", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create application", fmt.Sprintf("application %q", plan.Slug.ValueString()), err)
+	rsp, err := r.c.api.CreateApplication(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.Application]("create application", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create application", fmt.Sprintf("application %q", plan.Slug.ValueString()), ref, err)
 		return
 	}
-	plan.fill(ctx, res.JSON201, &resp.Diagnostics)
+	plan.fill(ctx, created, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -591,6 +611,11 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 	id, err := parseID(state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid application ID", err.Error())
+		return
+	}
+	if !requireWriteOnly(&resp.Diagnostics, "credentials_wo_version", "credentials_password_wo",
+		"credentials_password_wo, credentials_private_key_pem_wo or credentials_private_key_passphrase_wo",
+		plan.CredentialsVersion, state.CredentialsVersion, secretsFrom(cfg).any()) {
 		return
 	}
 	var body adminapi.ApplicationUpdate
@@ -683,8 +708,7 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 		}
 		a = res.JSON200
 	} else {
-		// Only provider-side attributes changed (credentials_wo_version
-		// without secrets): nothing to send.
+		// Nothing to send.
 		if a, err = r.get(ctx, state.ID.ValueString()); err != nil {
 			addAPIError(&resp.Diagnostics, "Cannot read application", state.what(), err)
 			return

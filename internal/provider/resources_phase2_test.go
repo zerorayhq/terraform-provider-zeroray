@@ -452,3 +452,95 @@ resource "zeroray_certificate" "acme" {
 		},
 	})
 }
+
+// TestApplicationCredentials covers the write-only target credentials of
+// zeroray_application: sent on create, not sent again without a new
+// credentials_wo_version, rotated with one while the credentials block is
+// not configured (password_set and private_key_set must not be planned
+// from the state), and a new version without any secret is an error
+// (FR-ADM-06, FR-ACC-06).
+func TestApplicationCredentials(t *testing.T) {
+	f := newFakeAPI(t)
+	cfg := func(name, remote, secrets string, version int) string {
+		return fakeProviderConfig(f) + fmt.Sprintf(`
+resource "zeroray_ray_group" "dc" {
+  name = "dc"
+}
+
+resource "zeroray_application" "ssh" {
+  name         = %q
+  slug         = "ssh"
+  protocol     = "ssh"
+  ray_group_id = zeroray_ray_group.dc.id
+  target = {
+    host = "ssh.internal.example.com"
+    port = 22
+  }
+  remote = %s
+  %s
+  credentials_wo_version = %d
+}
+`, name, remote, secrets, version)
+	}
+	stored := `{
+    credentials = {
+      mode     = "stored"
+      username = "admin"
+    }
+  }`
+	const cred = "zeroray_application.ssh" //nolint:gosec // a resource address, not a credential
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		CheckDestroy:             checkDestroyed(f, "applications", "ray-groups"),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("SSH", stored, `credentials_password_wo = "pw-1"`, 1),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cred, "remote.credentials.mode", "stored"),
+					resource.TestCheckResourceAttr(cred, "remote.credentials.password_set", "true"),
+					resource.TestCheckResourceAttr(cred, "remote.credentials.private_key_set", "false"),
+					resource.TestCheckNoResourceAttr(cred, "credentials_password_wo"),
+					checkSecretWrites(f, "applications", "remote.credentials.password", "pw-1"),
+				),
+			},
+			{
+				// A rename does not send the password again.
+				Config: cfg("SSH renamed", stored, `credentials_password_wo = "pw-1"`, 1),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cred, "name", "SSH renamed"),
+					checkSecretWrites(f, "applications", "remote.credentials.password", "pw-1"),
+				),
+			},
+			{
+				// A new version without the credentials block in the
+				// configuration: the stored credentials settings are kept and
+				// the key is sent; private_key_set changes to true.
+				Config: cfg("SSH renamed", `{ clipboard = true }`, `
+  credentials_private_key_pem_wo        = "-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----\n"
+  credentials_private_key_passphrase_wo = "phrase"
+`, 2),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(cred, "remote.clipboard", "true"),
+					resource.TestCheckResourceAttr(cred, "remote.credentials.mode", "stored"),
+					resource.TestCheckResourceAttr(cred, "remote.credentials.private_key_set", "true"),
+					resource.TestCheckResourceAttr(cred, "remote.credentials.password_set", "true"),
+					checkSecretWrites(f, "applications", "remote.credentials.private_key_passphrase", "phrase"),
+					checkSecretWrites(f, "applications", "remote.credentials.password", "pw-1"),
+				),
+			},
+			{
+				// A new version without any secret would rotate nothing.
+				Config:      cfg("SSH renamed", `{ clipboard = true }`, "", 3),
+				ExpectError: regexp.MustCompile(`credentials_wo_version changed, but`),
+			},
+			{
+				Config: cfg("SSH renamed", stored, `credentials_password_wo = "pw-2"`, 3),
+				Check:  checkSecretWrites(f, "applications", "remote.credentials.password", "pw-1", "pw-2"),
+			},
+			{
+				ResourceName: cred, ImportState: true, ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{"credentials_wo_version"},
+			},
+		},
+	})
+}

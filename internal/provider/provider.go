@@ -32,6 +32,7 @@ const (
 	EnvAPIToken = "ZERORAY_API_TOKEN" // #nosec G101 -- name of an environment variable, not a credential
 	EnvCAFile   = "ZERORAY_CA_FILE"
 	EnvInsecure = "ZERORAY_INSECURE_SKIP_VERIFY"
+	EnvHTTP     = "ZERORAY_ALLOW_INSECURE_HTTP"
 )
 
 // adminAPIPath is the base path of the Admin API (servers in admin.yaml).
@@ -54,6 +55,7 @@ type providerModel struct {
 	CABundlePEM        types.String `tfsdk:"ca_bundle_pem"`
 	CABundleFile       types.String `tfsdk:"ca_bundle_file"`
 	InsecureSkipVerify types.Bool   `tfsdk:"insecure_skip_verify"`
+	AllowInsecureHTTP  types.Bool   `tfsdk:"allow_insecure_http"`
 	RequestTimeout     types.Int64  `tfsdk:"request_timeout_seconds"`
 }
 
@@ -67,12 +69,13 @@ func (p *zerorayProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 		MarkdownDescription: "Manages ZeroRay through its Admin API with an API token. " +
 			"Create the token in the admin UI or with `POST /api/admin/v1/api-tokens`; its role decides " +
 			"which resources the provider may change (System Administrator for most resources, Policy " +
-			"Administrator for policies and policy assignments). Use two provider configurations with " +
+			"Administrator for policies, policy assignments and webhook endpoints). Use two provider configurations with " +
 			"`alias` when one configuration manages both.",
 		Attributes: map[string]schema.Attribute{
 			"endpoint": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "Base URL of the control plane's Admin API, for example `https://admin.example.com`. " +
+					"It must use `https` unless `allow_insecure_http` is set. " +
 					"The path `/api/admin/v1` is appended unless the URL already ends with it. " +
 					"Defaults to the environment variable `" + EnvEndpoint + "`.",
 			},
@@ -97,6 +100,12 @@ func (p *zerorayProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 				MarkdownDescription: "Skip verification of the Admin API's TLS certificate. Only for tests; never use it " +
 					"against a production control plane. Defaults to the environment variable `" + EnvInsecure + "`.",
 			},
+			"allow_insecure_http": schema.BoolAttribute{
+				Optional: true,
+				MarkdownDescription: "Allow an `http` endpoint, which sends the API token unencrypted. Only for local " +
+					"tests; never use it against a production control plane. Defaults to the environment variable `" +
+					EnvHTTP + "`.",
+			},
 			"request_timeout_seconds": schema.Int64Attribute{
 				Optional:            true,
 				MarkdownDescription: "Timeout of a single Admin API request in seconds. Defaults to 60.",
@@ -117,6 +126,7 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 	}{
 		{cfg.Endpoint, "endpoint"}, {cfg.APIToken, "api_token"}, {cfg.CABundlePEM, "ca_bundle_pem"},
 		{cfg.CABundleFile, "ca_bundle_file"}, {cfg.InsecureSkipVerify, "insecure_skip_verify"},
+		{cfg.AllowInsecureHTTP, "allow_insecure_http"}, {cfg.RequestTimeout, "request_timeout_seconds"},
 	} {
 		if a.v.IsUnknown() {
 			resp.Diagnostics.AddAttributeError(path.Root(a.name), "Unknown provider argument",
@@ -135,6 +145,12 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 	if cfg.InsecureSkipVerify.IsNull() {
 		if v, err := strconv.ParseBool(os.Getenv(EnvInsecure)); err == nil {
 			insecure = v
+		}
+	}
+	allowHTTP := cfg.AllowInsecureHTTP.ValueBool()
+	if cfg.AllowInsecureHTTP.IsNull() {
+		if v, err := strconv.ParseBool(os.Getenv(EnvHTTP)); err == nil {
+			allowHTTP = v
 		}
 	}
 	timeout := 60 * time.Second
@@ -162,7 +178,7 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 		return
 	}
 
-	base, err := normalizeEndpoint(endpoint)
+	base, err := normalizeEndpoint(endpoint, allowHTTP)
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("endpoint"), "Invalid Admin API endpoint", err.Error())
 		return
@@ -227,14 +243,20 @@ func stringOrEnv(v types.String, env string) string {
 }
 
 // normalizeEndpoint returns the Admin API base URL for the generated
-// client: scheme https (or http for tests), no query, path ending in
-// /api/admin/v1.
-func normalizeEndpoint(raw string) (string, error) {
+// client: scheme https (http only with allowHTTP, for local tests), no
+// query, path ending in /api/admin/v1.
+func normalizeEndpoint(raw string, allowHTTP bool) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != "https" && u.Scheme != "http" {
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && allowHTTP:
+	case u.Scheme == "http":
+		return "", fmt.Errorf("endpoint %q uses http, which would send the API token unencrypted: use an https URL, "+
+			"or set allow_insecure_http (%s) for a local test installation", raw, EnvHTTP)
+	default:
 		return "", fmt.Errorf("endpoint %q must be an https URL", raw)
 	}
 	if u.Host == "" {

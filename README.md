@@ -34,7 +34,9 @@ provider "zeroray" {
 ```
 
 Provider arguments: `endpoint`, `api_token` (sensitive), `ca_bundle_pem` or `ca_bundle_file` (`ZERORAY_CA_FILE`) for a
-private CA, `insecure_skip_verify` (`ZERORAY_INSECURE_SKIP_VERIFY`, tests only) and `request_timeout_seconds`.
+private CA, `insecure_skip_verify` (`ZERORAY_INSECURE_SKIP_VERIFY`, tests only) and `request_timeout_seconds`. The
+endpoint must use https; a plain `http://` endpoint would send the API token unencrypted and is rejected unless
+`allow_insecure_http = true` (`ZERORAY_ALLOW_INSECURE_HTTP`) is set for a local test installation.
 
 Documentation for every resource and data source is in [`docs/`](docs/), generated from the schema and the examples in
 [`examples/`](examples/). [`examples/http-application`](examples/http-application/main.tf) publishes an HTTP
@@ -98,7 +100,9 @@ Sessions, access requests, temporary grants, recordings, issues and audit events
   `dns_provider`), removing the attribute sends `""` and clears it in place. Where it does not, removing the attribute
   replaces the resource, and the attribute's documentation says so: `zeroray_application` `http.ca_bundle_pem` and
   `http.tls_server_name`, `zeroray_identity_provider` `admin_client_id` and `entra`, `zeroray_certificate`
-  `acme.account_email`. The provider does not work around this in any other way.
+  `acme.account_email`. A few nested attributes are instead kept when removed (the provider does not send them and
+  keeps the stored value): `zeroray_application` `remote.credentials.username`, `remote.rdp.domain` and
+  `remote.recording.retention_days`. The provider does not work around this in any other way.
 
 ## Development
 

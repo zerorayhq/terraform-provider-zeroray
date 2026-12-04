@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/zerorayhq/terraform-provider-zeroray/internal/adminapi"
@@ -160,6 +163,23 @@ func writeOnlyVersionChanged(plan, state types.Int64) bool {
 	return !plan.Equal(state)
 }
 
+// requireWriteOnly fails an update whose version attribute changed while
+// the write-only secret it stands for is not in the configuration: the
+// rotation the version asks for would silently not happen.
+// secretAttr is the attribute the error points at; label names the
+// write-only attributes in the message (secretAttr when empty).
+func requireWriteOnly(diags *diag.Diagnostics, versionAttr, secretAttr, label string, plan, state types.Int64, secretSet bool) bool {
+	if !writeOnlyVersionChanged(plan, state) || plan.IsNull() || secretSet {
+		return true
+	}
+	if label == "" {
+		label = secretAttr
+	}
+	diags.AddAttributeError(path.Root(secretAttr), "Missing write-only value",
+		fmt.Sprintf("%s changed, but %s is not set: set it to the value to send, or restore %s.", versionAttr, label, versionAttr))
+	return false
+}
+
 // requiresReplaceIfRemoved forces a new resource when a string attribute is
 // removed from the configuration. The Admin API's merge patch keeps an
 // omitted field, so a value can be changed but not cleared in place.
@@ -175,11 +195,84 @@ func (removedReplace) Description(context.Context) string {
 
 func (r removedReplace) MarkdownDescription(ctx context.Context) string { return r.Description(ctx) }
 
-func (removedReplace) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+func (removedReplace) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
-	if !req.StateValue.IsNull() && req.ConfigValue.IsNull() {
-		resp.RequiresReplace = true
+	if req.StateValue.IsNull() || !req.ConfigValue.IsNull() {
+		return
+	}
+	// A nested attribute counts as removed only while its object is
+	// configured: an omitted object keeps ZeroRay's values.
+	if parent := req.Path.ParentPath(); len(parent.Steps()) > 0 {
+		var pv attr.Value
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, parent, &pv)...)
+		if pv == nil || pv.IsNull() {
+			return
+		}
+	}
+	resp.RequiresReplace = true
+}
+
+// Defaults of attributes nested in an optional and computed object that
+// keeps ZeroRay's values while it is not configured (UseStateForUnknown).
+// A schema Default would not do: the framework applies it whenever the
+// attribute is null in the configuration, also when the whole object is
+// absent, which overwrites the kept values and plans a change on every run.
+// These plan modifiers apply the default only while the parent object is
+// configured.
+
+type nestedDefault[T any] struct{ value T }
+
+func (d nestedDefault[T]) Description(context.Context) string {
+	return fmt.Sprintf("Defaults to %v when the enclosing object is configured.", d.value)
+}
+
+func (d nestedDefault[T]) MarkdownDescription(ctx context.Context) string { return d.Description(ctx) }
+
+// applies reports whether the default replaces the planned value: the
+// attribute is not configured, but its parent object is.
+func nestedDefaultApplies(ctx context.Context, p path.Path, configValue attr.Value, config tfsdk.Config, diags *diag.Diagnostics) bool {
+	if !configValue.IsNull() {
+		return false
+	}
+	var parent attr.Value
+	diags.Append(config.GetAttribute(ctx, p.ParentPath(), &parent)...)
+	return parent != nil && !parent.IsNull() && !parent.IsUnknown()
+}
+
+type boolNestedDefault struct{ nestedDefault[bool] }
+
+func defaultBoolIfParentSet(v bool) planmodifier.Bool {
+	return boolNestedDefault{nestedDefault[bool]{v}}
+}
+
+func (d boolNestedDefault) PlanModifyBool(ctx context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if nestedDefaultApplies(ctx, req.Path, req.ConfigValue, req.Config, &resp.Diagnostics) {
+		resp.PlanValue = types.BoolValue(d.value)
+	}
+}
+
+type stringNestedDefault struct{ nestedDefault[string] }
+
+func defaultStringIfParentSet(v string) planmodifier.String {
+	return stringNestedDefault{nestedDefault[string]{v}}
+}
+
+func (d stringNestedDefault) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if nestedDefaultApplies(ctx, req.Path, req.ConfigValue, req.Config, &resp.Diagnostics) {
+		resp.PlanValue = types.StringValue(d.value)
+	}
+}
+
+type int64NestedDefault struct{ nestedDefault[int64] }
+
+func defaultInt64IfParentSet(v int64) planmodifier.Int64 {
+	return int64NestedDefault{nestedDefault[int64]{v}}
+}
+
+func (d int64NestedDefault) PlanModifyInt64(ctx context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
+	if nestedDefaultApplies(ctx, req.Path, req.ConfigValue, req.Config, &resp.Diagnostics) {
+		resp.PlanValue = types.Int64Value(d.value)
 	}
 }

@@ -44,19 +44,24 @@ type fakeAPI struct {
 	// staleNext makes the next write to this object fail with 412, as if
 	// someone else had changed it after the provider read it.
 	staleNext map[string]bool
-	pageSize  int
+	// garbleCreate makes creates in this collection succeed but answer 201
+	// with a body that does not decode (a wrong type for created_at), with
+	// the ETag and Location headers set.
+	garbleCreate map[string]bool
+	pageSize     int
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
 	t.Helper()
 	f := &fakeAPI{
-		t:         t,
-		objects:   map[string]map[string]map[string]any{},
-		versions:  map[string]int64{},
-		order:     map[string][]string{},
-		secrets:   map[string][]string{},
-		staleNext: map[string]bool{},
-		pageSize:  2, // small pages so list data sources must follow next_cursor
+		t:            t,
+		objects:      map[string]map[string]map[string]any{},
+		versions:     map[string]int64{},
+		order:        map[string][]string{},
+		secrets:      map[string][]string{},
+		staleNext:    map[string]bool{},
+		garbleCreate: map[string]bool{},
+		pageSize:     2, // small pages so list data sources must follow next_cursor
 		settings: map[string]any{
 			"base_domain": "access.example.com",
 			"session":     map[string]any{"idle_timeout_seconds": float64(1800), "absolute_lifetime_seconds": float64(36000)},
@@ -240,7 +245,12 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 		f.objects[coll][id] = o
 		f.order[coll] = append(f.order[coll], id)
 		f.versions[coll+"/"+id] = 1
-		writeJSON(w, http.StatusCreated, f.view(coll, o))
+		v := f.view(coll, o)
+		if f.garbleCreate[coll] {
+			v["created_at"] = 42
+			w.Header().Set("Location", "/api/admin/v1/"+coll+"/"+id)
+		}
+		writeJSON(w, http.StatusCreated, v)
 	default:
 		problem(w, http.StatusMethodNotAllowed, "method-not-allowed", "Method not allowed", coll)
 	}
@@ -580,6 +590,14 @@ func (f *fakeAPI) view(coll string, o map[string]any) map[string]any {
 	switch coll {
 	case "applications":
 		v["hostname"] = fmt.Sprintf("%s.%s", o["slug"], "access.example.com")
+		if rm, ok := v["remote"].(map[string]any); ok {
+			if c, ok := rm["credentials"].(map[string]any); ok {
+				c["password_set"] = c["password_set"] == true
+				c["private_key_set"] = c["private_key_pem_set"] == true
+				delete(c, "private_key_pem_set")
+				delete(c, "private_key_passphrase_set")
+			}
+		}
 	case "identity-providers":
 		v["client_secret_set"] = o["client_secret_set"] == true
 	case "webhook-endpoints":

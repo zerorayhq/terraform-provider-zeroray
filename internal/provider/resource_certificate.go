@@ -298,12 +298,13 @@ func (r *certificateResource) Create(ctx context.Context, req resource.CreateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	res, err := r.c.api.CreateCertificateWithResponse(ctx, body)
-	if err = check("create certificate", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create certificate", fmt.Sprintf("certificate %q", plan.Name.ValueString()), err)
+	rsp, err := r.c.api.CreateCertificate(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.Certificate]("create certificate", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create certificate", fmt.Sprintf("certificate %q", plan.Name.ValueString()), ref, err)
 		return
 	}
-	plan.fill(ctx, res.JSON201, &resp.Diagnostics)
+	plan.fill(ctx, created, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

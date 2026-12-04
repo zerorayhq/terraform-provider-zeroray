@@ -93,12 +93,13 @@ func (r *rayGroupResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 	body := adminapi.RayGroupCreate{Name: plan.Name.ValueString(), Description: strPtr(plan.Description)}
-	res, err := r.c.api.CreateRayGroupWithResponse(ctx, body)
-	if err = check("create ray group", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create ray group", fmt.Sprintf("ray group %q", plan.Name.ValueString()), err)
+	rsp, err := r.c.api.CreateRayGroup(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.RayGroup]("create ray group", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create ray group", fmt.Sprintf("ray group %q", plan.Name.ValueString()), ref, err)
 		return
 	}
-	plan.fill(res.JSON201)
+	plan.fill(created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

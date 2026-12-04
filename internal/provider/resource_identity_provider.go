@@ -308,12 +308,13 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	res, err := r.c.api.CreateIdentityProviderWithResponse(ctx, body)
-	if err = check("create identity provider", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create identity provider", fmt.Sprintf("identity provider %q", plan.DisplayName.ValueString()), err)
+	rsp, err := r.c.api.CreateIdentityProvider(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.IdentityProvider]("create identity provider", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create identity provider", fmt.Sprintf("identity provider %q", plan.DisplayName.ValueString()), ref, err)
 		return
 	}
-	plan.fill(ctx, res.JSON201, &resp.Diagnostics)
+	plan.fill(ctx, created, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -352,6 +353,12 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 	id, err := parseID(state.ID.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid identity provider ID", err.Error())
+		return
+	}
+	if !requireWriteOnly(&resp.Diagnostics, "client_secret_wo_version", "client_secret_wo", "",
+		plan.ClientSecretWOVersion, state.ClientSecretWOVersion, !cfg.ClientSecretWO.IsNull()) ||
+		!requireWriteOnly(&resp.Diagnostics, "admin_client_secret_wo_version", "admin_client_secret_wo", "",
+			plan.AdminClientSecretWOVersion, state.AdminClientSecretWOVersion, !cfg.AdminClientSecretWO.IsNull()) {
 		return
 	}
 	var body adminapi.IdentityProviderUpdate

@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -50,7 +52,8 @@ func (r *applicationPolicyResource) Schema(_ context.Context, _ resource.SchemaR
 			"assignment. Needs an API token with the Policy Administrator role.\n\n" +
 			"Before each write the application is read: the write is refused when its current policy differs " +
 			"from the state (a change outside this configuration), otherwise it is sent with the application's " +
-			"current ETag in `If-Match`. Import with the application ID.",
+			"current ETag in `If-Match`. Creating the resource fails when the application already has another " +
+			"policy; import the existing assignment with the application ID instead.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -89,26 +92,24 @@ func (m *applicationPolicyModel) what() string {
 	return fmt.Sprintf("policy assignment of application %s", m.ApplicationID.ValueString())
 }
 
-// assign reads the application, checks that its policy is still expected
-// (nil: no check, as on create) and sends the new policy with the
+// assign reads the application, checks that its current policy ID is one
+// of expected ("" for none) and sends the new policy with the
 // application's current ETag.
-func (r *applicationPolicyResource) assign(ctx context.Context, m applicationPolicyModel, expected *string, policy *string, diags *diag.Diagnostics) *adminapi.Application {
+func (r *applicationPolicyResource) assign(ctx context.Context, m applicationPolicyModel, expected []string, policy *string, diags *diag.Diagnostics) *adminapi.Application {
 	a, err := getApplication(ctx, r.c, m.ApplicationID.ValueString())
 	if err != nil {
 		addAPIError(diags, "Cannot read application", m.what(), err)
 		return nil
 	}
-	if expected != nil {
-		cur := ""
-		if a.PolicyId != nil {
-			cur = a.PolicyId.String()
-		}
-		if cur != *expected {
-			addAPIError(diags, "Policy assignment changed outside this configuration", m.what(),
-				&apiError{Op: "check policy assignment", Status: http.StatusPreconditionFailed,
-					Body: fmt.Sprintf("the application's policy is %q, the state expects %q", cur, *expected)})
-			return nil
-		}
+	cur := ""
+	if a.PolicyId != nil {
+		cur = a.PolicyId.String()
+	}
+	if !slices.ContainsFunc(expected, func(e string) bool { return strings.EqualFold(e, cur) }) {
+		addAPIError(diags, "Policy assignment changed outside this configuration", m.what(),
+			&apiError{Op: "check policy assignment", Status: http.StatusPreconditionFailed,
+				Body: fmt.Sprintf("the application's policy is %q, expected one of %q", cur, expected)})
+		return nil
 	}
 	body := adminapi.PolicyAssignment{}
 	if policy != nil {
@@ -137,7 +138,10 @@ func (r *applicationPolicyResource) Create(ctx context.Context, req resource.Cre
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	a := r.assign(ctx, plan, nil, strPtr(plan.PolicyID), &resp.Diagnostics)
+	// An application that already has another policy belongs to another
+	// assignment (another configuration or the admin UI): creating would
+	// silently replace it. Import the assignment to manage it here.
+	a := r.assign(ctx, plan, []string{"", plan.PolicyID.ValueString()}, strPtr(plan.PolicyID), &resp.Diagnostics)
 	if a == nil {
 		return
 	}
@@ -176,7 +180,7 @@ func (r *applicationPolicyResource) Update(ctx context.Context, req resource.Upd
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	a := r.assign(ctx, plan, ptr(state.PolicyID.ValueString()), strPtr(plan.PolicyID), &resp.Diagnostics)
+	a := r.assign(ctx, plan, []string{state.PolicyID.ValueString()}, strPtr(plan.PolicyID), &resp.Diagnostics)
 	if a == nil {
 		return
 	}
@@ -193,5 +197,5 @@ func (r *applicationPolicyResource) Delete(ctx context.Context, req resource.Del
 	if _, err := getApplication(ctx, r.c, state.ApplicationID.ValueString()); isNotFound(err) {
 		return
 	}
-	r.assign(ctx, state, ptr(state.PolicyID.ValueString()), nil, &resp.Diagnostics)
+	r.assign(ctx, state, []string{state.PolicyID.ValueString()}, nil, &resp.Diagnostics)
 }

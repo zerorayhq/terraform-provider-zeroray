@@ -80,7 +80,7 @@ func accSuffix() string {
 // Policy Administrator test needs but cannot create.
 func accAdminClient(t *testing.T) *client {
 	t.Helper()
-	base, err := normalizeEndpoint(os.Getenv(EnvEndpoint))
+	base, err := normalizeEndpoint(os.Getenv(EnvEndpoint), false)
 	if err != nil {
 		t.Fatal(err)
 	}

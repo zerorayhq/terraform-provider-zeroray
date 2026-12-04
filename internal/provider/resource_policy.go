@@ -4,9 +4,11 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -113,20 +115,24 @@ func (m *policyModel) what() string {
 	return fmt.Sprintf("policy %q (%s)", m.Name.ValueString(), m.ID.ValueString())
 }
 
-// fill copies the API policy into the model. The document keeps the
+// fill copies the API policy into the model. body is the raw response
+// body: the document is taken from it as sent by the API, so that members
+// the generated type does not know are not lost. The document keeps the
 // prior string when it is the same JSON, so formatting never shows as drift.
-func (m *policyModel) fill(p *adminapi.Policy, diags *diag.Diagnostics) {
+func (m *policyModel) fill(p *adminapi.Policy, body []byte, diags *diag.Diagnostics) {
 	m.ID = idValue(p.Id)
 	m.Name = types.StringValue(p.Name)
 	m.Description = optionalString(p.Description)
 	m.Kind = types.StringValue(string(p.Kind))
 	m.Enabled = types.BoolValue(p.Enabled)
-	raw, err := json.Marshal(p.Document)
-	if err != nil {
-		diags.AddError("Cannot encode the policy document", err.Error())
+	var raw struct {
+		Document json.RawMessage `json:"document"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil || len(raw.Document) == 0 {
+		diags.AddError("Cannot read the policy document", fmt.Sprintf("the response has no document: %v", err))
 		return
 	}
-	doc, err := compactJSON(raw)
+	doc, err := compactJSON(raw.Document)
 	if err != nil {
 		diags.AddError("Cannot encode the policy document", err.Error())
 		return
@@ -140,12 +146,28 @@ func (m *policyModel) fill(p *adminapi.Policy, diags *diag.Diagnostics) {
 	m.UpdatedAt = timeValue(p.UpdatedAt)
 }
 
-func decodeDocument(s string) (adminapi.PolicyDocument, error) {
-	var d adminapi.PolicyDocument
-	if err := json.Unmarshal([]byte(s), &d); err != nil {
-		return d, fmt.Errorf("document is not a policy document: %w", err)
+// policyRequestBody encodes a create or merge-patch body: the fields of the
+// generated request type (without document) and the configured document as
+// raw JSON, so that every member of it, also one the generated type does
+// not know, reaches the control plane's validation.
+func policyRequestBody(fields any, document *string) ([]byte, error) {
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
 	}
-	return d, nil
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	delete(m, "document")
+	if document != nil {
+		doc, err := compactJSON([]byte(*document))
+		if err != nil {
+			return nil, fmt.Errorf("document is not valid JSON: %w", err)
+		}
+		m["document"] = json.RawMessage(doc)
+	}
+	return json.Marshal(m)
 }
 
 func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -154,24 +176,23 @@ func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	doc, err := decodeDocument(plan.Document.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("document"), "Invalid policy document", err.Error())
-		return
-	}
-	body := adminapi.PolicyCreate{
+	body, err := policyRequestBody(adminapi.PolicyCreate{
 		Name:        plan.Name.ValueString(),
 		Description: strPtr(plan.Description),
 		Kind:        adminapi.PolicyCreateKind(plan.Kind.ValueString()),
 		Enabled:     boolPtr(plan.Enabled),
-		Document:    doc,
-	}
-	res, err := r.c.api.CreatePolicyWithResponse(ctx, body)
-	if err = check("create policy", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create policy", fmt.Sprintf("policy %q", plan.Name.ValueString()), err)
+	}, ptr(plan.Document.ValueString()))
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("document"), "Invalid policy document", err.Error())
 		return
 	}
-	plan.fill(res.JSON201, &resp.Diagnostics)
+	rsp, err := r.c.api.CreatePolicyWithBody(ctx, "application/json", bytes.NewReader(body)) //nolint:bodyclose // createPolicyObject closes it
+	created, raw, ref, err := createPolicyObject(rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create policy", fmt.Sprintf("policy %q", plan.Name.ValueString()), ref, err)
+		return
+	}
+	plan.fill(created, raw, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -195,7 +216,7 @@ func (r *policyResource) Read(ctx context.Context, req resource.ReadRequest, res
 		addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
 		return
 	}
-	state.fill(res.JSON200, &resp.Diagnostics)
+	state.fill(res.JSON200, res.Body, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -211,45 +232,55 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 		resp.Diagnostics.AddError("Invalid policy ID", err.Error())
 		return
 	}
-	var body adminapi.PolicyUpdate
+	var fields adminapi.PolicyUpdate
 	if !plan.Name.Equal(state.Name) {
-		body.Name = strPtr(plan.Name)
+		fields.Name = strPtr(plan.Name)
 	}
 	if !plan.Description.Equal(state.Description) {
-		body.Description = ptr(plan.Description.ValueString())
+		fields.Description = ptr(plan.Description.ValueString())
 	}
 	if !plan.Enabled.Equal(state.Enabled) {
-		body.Enabled = boolPtr(plan.Enabled)
+		fields.Enabled = boolPtr(plan.Enabled)
 	}
+	var doc *string
 	if !jsonEqual(plan.Document.ValueString(), state.Document.ValueString()) {
-		doc, err := decodeDocument(plan.Document.ValueString())
-		if err != nil {
-			resp.Diagnostics.AddAttributeError(path.Root("document"), "Invalid policy document", err.Error())
-			return
-		}
-		body.Document = &doc
+		doc = ptr(plan.Document.ValueString())
 	}
-	var p *adminapi.Policy
-	if body == (adminapi.PolicyUpdate{}) {
+	var (
+		p   *adminapi.Policy
+		raw []byte
+	)
+	if fields == (adminapi.PolicyUpdate{}) && doc == nil {
 		// Only the formatting of the document changed: nothing to send.
 		res, err := r.c.api.GetPolicyWithResponse(ctx, id)
 		if err = check("read policy", err, res, http.StatusOK); err != nil {
 			addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
 			return
 		}
-		p = res.JSON200
+		p, raw = res.JSON200, res.Body
 	} else {
-		res, err := r.c.api.UpdatePolicyWithApplicationMergePatchPlusJSONBodyWithResponse(ctx, id,
-			&adminapi.UpdatePolicyParams{IfMatch: state.ETag.ValueString()}, body)
+		body, err := policyRequestBody(fields, doc)
+		if err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("document"), "Invalid policy document", err.Error())
+			return
+		}
+		//nolint:bodyclose // ParseUpdatePolicyResponse closes it
+		rsp, err := r.c.api.UpdatePolicyWithBody(ctx, id, &adminapi.UpdatePolicyParams{IfMatch: state.ETag.ValueString()},
+			"application/merge-patch+json", bytes.NewReader(body))
+		if err != nil {
+			addAPIError(&resp.Diagnostics, "Cannot update policy", state.what(), fmt.Errorf("update policy: %w", err))
+			return
+		}
+		res, err := adminapi.ParseUpdatePolicyResponse(rsp)
 		if err = check("update policy", err, res, http.StatusOK); err != nil {
 			addAPIError(&resp.Diagnostics, "Cannot update policy", state.what(), err)
 			return
 		}
-		p = res.JSON200
+		p, raw = res.JSON200, res.Body
 	}
 	// Keep the configured document string; fill replaces it only when the
 	// API returned a different document.
-	plan.fill(p, &resp.Diagnostics)
+	plan.fill(p, raw, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -287,4 +318,20 @@ func (jsonObjectValidator) ValidateString(_ context.Context, req validator.Strin
 	if err := json.Unmarshal([]byte(req.ConfigValue.ValueString()), &m); err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid JSON object", err.Error())
 	}
+}
+
+// createPolicyObject is createObject for a policy that also returns the
+// raw response body, from which fill takes the document.
+func createPolicyObject(rsp *http.Response, err error) (*adminapi.Policy, []byte, *createdRef, error) {
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create policy: %w", err)
+	}
+	defer func() { _ = rsp.Body.Close() }()
+	body, err := io.ReadAll(rsp.Body)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create policy: reading the response: %w", err)
+	}
+	rsp.Body = io.NopCloser(bytes.NewReader(body))
+	p, ref, err := createObject[adminapi.Policy]("create policy", rsp, nil)
+	return p, body, ref, err
 }

@@ -127,13 +127,13 @@ func (r *adminRoleMappingResource) Create(ctx context.Context, req resource.Crea
 		GroupDisplayName: strPtr(plan.GroupDisplayName),
 		Role:             adminapi.AdminRoleMappingCreateRole(plan.Role.ValueString()),
 	}
-	res, err := r.c.api.CreateAdminRoleMappingWithResponse(ctx, body)
-	if err = check("create admin role mapping", err, res, http.StatusCreated); err != nil {
-		addAPIError(&resp.Diagnostics, "Cannot create admin role mapping",
-			fmt.Sprintf("admin role mapping of group %q to %q", plan.GroupID.ValueString(), plan.Role.ValueString()), err)
+	rsp, err := r.c.api.CreateAdminRoleMapping(ctx, body) //nolint:bodyclose // createObject closes it
+	created, ref, err := createObject[adminapi.AdminRoleMapping]("create admin role mapping", rsp, err)
+	if err != nil {
+		createFailed(ctx, resp, "Cannot create admin role mapping", fmt.Sprintf("admin role mapping of group %q to %q", plan.GroupID.ValueString(), plan.Role.ValueString()), ref, err)
 		return
 	}
-	plan.fill(res.JSON201)
+	plan.fill(created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

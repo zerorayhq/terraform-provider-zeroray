@@ -360,6 +360,7 @@ func TestProviderRejectsBadToken(t *testing.T) {
 provider "zeroray" {
   endpoint  = %q
   api_token = "wrong"
+  allow_insecure_http = true
 }
 resource "zeroray_ray_group" "x" { name = "x" }
 `, f.URL()),
@@ -373,6 +374,8 @@ resource "zeroray_ray_group" "x" { name = "x" }
 // apply, an empty re-plan (checked after every step) and destroy
 // (FR-ADM-06, FR-ADM-07).
 func TestExampleHTTPApplication(t *testing.T) {
+	// The fake serves plain http; the example itself expects https.
+	t.Setenv(EnvHTTP, "1")
 	f := newFakeAPI(t)
 	vars := config.Variables{
 		"endpoint":     config.StringVariable(f.URL()),

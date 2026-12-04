@@ -4,14 +4,14 @@ page_title: "zeroray_application_policy Resource - ZeroRay"
 subcategory: ""
 description: |-
   Assigns a policy of kind policy to an application (PUT /applications/{id}/policy). Without an assignment an application is unreachable (FR-POL-01). Destroying the resource removes the assignment. Needs an API token with the Policy Administrator role.
-  Before each write the application is read: the write is refused when its current policy differs from the state (a change outside this configuration), otherwise it is sent with the application's current ETag in If-Match. Import with the application ID.
+  Before each write the application is read: the write is refused when its current policy differs from the state (a change outside this configuration), otherwise it is sent with the application's current ETag in If-Match. Creating the resource fails when the application already has another policy; import the existing assignment with the application ID instead.
 ---
 
 # zeroray_application_policy (Resource)
 
 Assigns a policy of kind `policy` to an application (`PUT /applications/{id}/policy`). Without an assignment an application is unreachable (FR-POL-01). Destroying the resource removes the assignment. Needs an API token with the Policy Administrator role.
 
-Before each write the application is read: the write is refused when its current policy differs from the state (a change outside this configuration), otherwise it is sent with the application's current ETag in `If-Match`. Import with the application ID.
+Before each write the application is read: the write is refused when its current policy differs from the state (a change outside this configuration), otherwise it is sent with the application's current ETag in `If-Match`. Creating the resource fails when the application already has another policy; import the existing assignment with the application ID instead.
 
 ## Example Usage
 
