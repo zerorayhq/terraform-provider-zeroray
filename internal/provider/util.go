@@ -9,13 +9,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -275,4 +278,14 @@ func (d int64NestedDefault) PlanModifyInt64(ctx context.Context, req planmodifie
 	if nestedDefaultApplies(ctx, req.Path, req.ConfigValue, req.Config, &resp.Diagnostics) {
 		resp.PlanValue = types.Int64Value(d.value)
 	}
+}
+
+// lowerUUID matches the form in which the Admin API returns IDs. An ID in
+// upper case would be accepted by the API but read back in lower case,
+// which OpenTofu reports as an inconsistent result.
+var lowerUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// uuidValidator accepts a UUID in lower case.
+func uuidValidator() validator.String {
+	return stringvalidator.RegexMatches(lowerUUID, "must be a UUID in lower case")
 }

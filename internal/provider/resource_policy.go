@@ -67,7 +67,7 @@ func (r *policyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			},
 			"description": schema.StringAttribute{
 				Optional:            true,
-				Validators:          []validator.String{stringvalidator.LengthAtMost(1000)},
+				Validators:          []validator.String{stringvalidator.LengthBetween(1, 1000)},
 				MarkdownDescription: "Free-text description.",
 			},
 			"kind": schema.StringAttribute{

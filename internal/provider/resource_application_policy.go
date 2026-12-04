@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/zerorayhq/terraform-provider-zeroray/internal/adminapi"
@@ -62,11 +63,13 @@ func (r *applicationPolicyResource) Schema(_ context.Context, _ resource.SchemaR
 			},
 			"application_id": schema.StringAttribute{
 				Required:            true,
+				Validators:          []validator.String{uuidValidator()},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				MarkdownDescription: "ID of the application. Changing it replaces the assignment.",
 			},
 			"policy_id": schema.StringAttribute{
 				Required:            true,
+				Validators:          []validator.String{uuidValidator()},
 				MarkdownDescription: "ID of the policy (kind `policy`).",
 			},
 		},

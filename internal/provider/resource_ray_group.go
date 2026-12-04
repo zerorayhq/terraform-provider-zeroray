@@ -55,7 +55,7 @@ func (r *rayGroupResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			},
 			"description": schema.StringAttribute{
 				Optional:            true,
-				Validators:          []validator.String{stringvalidator.LengthAtMost(500)},
+				Validators:          []validator.String{stringvalidator.LengthBetween(1, 500)},
 				MarkdownDescription: "Free-text description.",
 			},
 			"etag":       etagAttribute(),

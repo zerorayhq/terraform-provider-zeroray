@@ -153,7 +153,7 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"description": schema.StringAttribute{
 				Optional:            true,
-				Validators:          []validator.String{stringvalidator.LengthAtMost(500)},
+				Validators:          []validator.String{stringvalidator.LengthBetween(1, 500)},
 				MarkdownDescription: "Free-text description.",
 			},
 			"slug": schema.StringAttribute{
@@ -188,6 +188,7 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"ray_group_id": schema.StringAttribute{
 				Required:            true,
+				Validators:          []validator.String{uuidValidator()},
 				MarkdownDescription: "ID of the ray group whose rays dial the target.",
 			},
 			"policy_id": schema.StringAttribute{

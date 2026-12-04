@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -159,6 +160,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				Attributes: map[string]schema.Attribute{
 					"tenant_id": schema.StringAttribute{
 						Required:            true,
+						Validators:          []validator.String{uuidValidator()},
 						MarkdownDescription: "Entra tenant ID (UUID).",
 					},
 					"resolve_group_overage": schema.BoolAttribute{
@@ -169,6 +171,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			},
 			"email_domains": schema.ListAttribute{
 				ElementType: types.StringType, Optional: true,
+				Validators:          []validator.List{listvalidator.SizeAtLeast(1), listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
 				MarkdownDescription: "Email domains routed to this provider by home realm discovery (FR-IDN-02).",
 			},
 			"admin_client_id": schema.StringAttribute{

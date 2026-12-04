@@ -57,6 +57,7 @@ func (r *adminRoleMappingResource) Schema(_ context.Context, _ resource.SchemaRe
 			"id": idAttribute("admin role mapping"),
 			"idp_id": schema.StringAttribute{
 				Required:            true,
+				Validators:          []validator.String{uuidValidator()},
 				MarkdownDescription: "ID of the identity provider (with an admin client) that asserts the group.",
 			},
 			"group_id": schema.StringAttribute{

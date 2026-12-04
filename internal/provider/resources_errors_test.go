@@ -148,3 +148,38 @@ resource "zeroray_webhook_endpoint" "edr" {
 		},
 	})
 }
+
+// TestValidatorsPreventInconsistentResults: values that the API accepts
+// but reads back differently (an empty description, an empty list, an ID
+// in upper case) are rejected at plan time (FR-ADM-06).
+func TestValidatorsPreventInconsistentResults(t *testing.T) {
+	f := newFakeAPI(t)
+	cases := map[string]string{
+		`resource "zeroray_ray_group" "x" {
+  name        = "x"
+  description = ""
+}`: `(?s)description.*length must be between 1 and 500`,
+		`resource "zeroray_identity_provider" "x" {
+  display_name     = "x"
+  type             = "keycloak"
+  issuer           = "https://keycloak.example.com/realms/corp"
+  client_id        = "portal"
+  client_secret_wo = "s"
+  email_domains    = []
+}`: `(?s)email_domains.*at least 1`,
+		`resource "zeroray_application_policy" "x" {
+  application_id = "0193A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"
+  policy_id      = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+}`: `(?s)application_id.*must be a UUID in lower case`,
+	}
+	for cfg, want := range cases {
+		resource.UnitTest(t, resource.TestCase{
+			ProtoV6ProviderFactories: testProviderFactories,
+			Steps: []resource.TestStep{{
+				Config:      fakeProviderConfig(f) + cfg,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(want),
+			}},
+		})
+	}
+}

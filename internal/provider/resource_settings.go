@@ -100,6 +100,7 @@ func (r *settingsResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"policy_access_request_pending_timeout_seconds": intSetting("How long an access request waits for a decision (FR-POL-09), 3600 to 604800.", 3600, 604800),
 			"policy_access_approver_idp_id": schema.StringAttribute{
 				Optional: true, Computed: true, PlanModifiers: keepStr,
+				Validators: []validator.String{uuidValidator()},
 				MarkdownDescription: "ID of the identity provider through which approvers must log in (FR-ADM-05). " +
 					"Unset keeps the current value.",
 			},
