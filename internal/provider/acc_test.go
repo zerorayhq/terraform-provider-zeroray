@@ -747,13 +747,28 @@ func accServerCertificate(t *testing.T, host string) (string, string) {
 	return cert, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
 }
 
-// accCAPEM returns a PEM certificate for trust bundle attributes, without
-// the comment line of accServerCertificate, so that ZeroRay stores exactly
-// the configured text.
-func accCAPEM(t *testing.T, host string) string {
+// accCAPEM returns a self-signed CA certificate in PEM for trust bundle
+// attributes (ZeroRay accepts only CA certificates there), named after cn.
+func accCAPEM(t *testing.T, cn string) string {
 	t.Helper()
-	cert, _ := accServerCertificate(t, host)
-	return strings.TrimPrefix(cert, "# acceptance test leaf\n")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: cn},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(30 * 24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
 // TestAccCertificate creates a self-signed certificate and re-issues it
