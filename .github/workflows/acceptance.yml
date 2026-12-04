@@ -1,3 +1,6 @@
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
 # Acceptance on k3d (FR-ADM-07, ADR-0070 of zerorayhq/zeroray): installs
 # ZeroRay from the commit pinned in api/openapi/SOURCE with that commit's
 # deploy/ci/k3d-install.sh (as its own end-to-end workflow does), creates
@@ -20,12 +23,20 @@ on:
         description: "zerorayhq/zeroray commit, tag or branch to install (default: the commit in api/openapi/SOURCE)"
         required: false
         default: ""
+  # release.yml runs this workflow before it builds a release.
+  workflow_call:
+    inputs:
+      zeroray_ref:
+        description: "zerorayhq/zeroray commit, tag or branch to install (default: the commit in api/openapi/SOURCE)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: acceptance-${{ github.ref }}
+  group: acceptance-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -72,10 +83,20 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # The release binary, checked against the checksum published with
+      # k3d v5.8.3 (checksums.txt), instead of piping an install script
+      # into a shell.
       - name: Install k3d
-        run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
-      - uses: opentofu/setup-opentofu@v2
+        env:
+          K3D_VERSION: v5.8.3
+          K3D_SHA256: dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/k3d" "https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION/k3d-linux-amd64"
+          echo "$K3D_SHA256  $RUNNER_TEMP/k3d" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/k3d" /usr/local/bin/k3d
+          k3d version
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
 # Generates docs/ with tfplugindocs from the provider schema as the
 # OpenTofu CLI reports it, so no Terraform CLI is downloaded.
 #

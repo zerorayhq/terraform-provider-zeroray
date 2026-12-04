@@ -1,9 +1,17 @@
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
 # Signed release for the OpenTofu and Terraform registries (FR-ADM-07).
-# Runs on version tags. Needs two repository secrets the owner provides
-# (README.md, "Releasing"); without them the job fails before building anything:
+# Runs on version tags. The release is built only after the unit tests,
+# lint, the generated-code check (ci.yml) and the acceptance tests on k3d
+# (acceptance.yml) pass for the tagged commit. The signing job runs in the
+# GitHub environment `release`, which holds the two secrets the owner
+# provides (README.md, "Releasing"); without them the job fails before
+# building anything:
 #   GPG_PRIVATE_KEY  ASCII-armored private release key
 #   GPG_PASSPHRASE   its passphrase
 # The release is created as a draft for review before it is published.
+# Third-party actions are pinned by commit SHA.
 name: Release
 
 on:
@@ -11,12 +19,28 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  acceptance:
+    name: Acceptance
+    uses: ./.github/workflows/acceptance.yml
+
   goreleaser:
+    name: Build, sign and draft the release
+    needs: [ci, acceptance]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The release key exists only in this environment. The owner should
+    # protect it with required reviewers and restrict it to v* tags
+    # (README.md, "Releasing").
+    environment: release
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,16 +52,17 @@ jobs:
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
-          [ -n "$GPG_PRIVATE_KEY" ] || { echo "::error::the repository secret GPG_PRIVATE_KEY is not set (see Releasing in README.md)"; exit 1; }
+          [ -n "$GPG_PRIVATE_KEY" ] || { echo "::error::the secret GPG_PRIVATE_KEY of the environment release is not set (see Releasing in README.md)"; exit 1; }
       - name: Import release key
         id: gpg
-        uses: crazy-max/ghaction-import-gpg@v7
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
         with:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
-      - uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          distribution: goreleaser
+          version: v2.20.2
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
 # Refreshes the vendored Admin API description (api/openapi/admin.yaml) and
 # its licence notice from a pinned commit of zerorayhq/zeroray, records the
 # commit in api/openapi/SOURCE and regenerates the client.

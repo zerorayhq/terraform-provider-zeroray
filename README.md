@@ -119,7 +119,9 @@ make check-generated
 make testacc        # acceptance tests against a real installation (see below)
 ```
 
-The unit tests need `tofu` on `PATH` (or `TF_ACC_TERRAFORM_PATH`); they never download a CLI.
+The unit tests need `tofu` on `PATH` (or `TF_ACC_TERRAFORM_PATH`); they never download a CLI. CI runs them with
+OpenTofu and, in a second job, with Terraform 1.11 (`TF_ACC_TERRAFORM_PATH=terraform`). The acceptance tests and the
+examples run with OpenTofu only; Terraform is supported but not tested against a real installation.
 
 ### Admin API client
 
@@ -158,16 +160,28 @@ state.
 
 ## Releasing
 
-`.github/workflows/release.yml` runs on tags `v*` and builds the release with GoReleaser for the platforms both
-registries list: zip archives, a `SHA256SUMS` file signed with the project's release key, the registry manifest and
-`THIRD_PARTY_NOTICES.md` (the linked Go modules, their licences and the source location of every MPL-2.0 module,
-ADR-0070 decision 3). The release is created as a draft.
+`.github/workflows/release.yml` runs on tags `v*`. It first runs the CI workflow (build, vet, lint, unit tests with
+OpenTofu and Terraform, generated-code check) and the acceptance workflow on k3d for the tagged commit; only when both
+pass does it build the release with GoReleaser for the platforms both registries list: zip archives, a `SHA256SUMS`
+file signed with the project's release key and the registry manifest. The release is created as a draft.
 
-It needs two repository secrets that **the owner provides**; they are not set yet, and the workflow fails without
-them:
+Every archive carries `LICENSE`, `THIRD_PARTY_NOTICES.md` and `third_party_licenses/` for its platform (the set of
+linked modules differs, for example `golang.org/x/sys` code for Windows): the licence and NOTICE files of every linked
+Go module and of the Go standard library, the full Apache-2.0 text where a module ships only the licence header, the
+licence notice of the Admin API description that `internal/adminapi` is generated from, and the source location of
+every MPL-2.0 module (ADR-0070 decision 3). `scripts/third-party-notice.sh` writes them after each build; to check
+the archives locally run `goreleaser release --snapshot --clean --skip=sign,publish`.
 
-- `GPG_PRIVATE_KEY`: the ASCII-armored private release key (RSA or DSA, as the registries require);
-- `GPG_PASSPHRASE`: its passphrase.
+Third-party actions are pinned by commit SHA, the GoReleaser version is pinned, and downloaded tools (k3d, Terraform)
+are checked against pinned SHA-256 sums.
+
+The signing job runs in the GitHub environment **`release`**, which **the owner creates and protects**; it is not set
+up yet, and the job fails without it:
+
+- add required reviewers to the environment, so that a person approves every release before the key is used, and
+  limit its deployment branches and tags to `v*`;
+- store two environment secrets there (not repository secrets): `GPG_PRIVATE_KEY`, the ASCII-armored private release
+  key (RSA or DSA, as the registries require), and `GPG_PASSPHRASE`, its passphrase.
 
 The public key must be registered with the OpenTofu registry and the Terraform registry before the first release is
 published there.

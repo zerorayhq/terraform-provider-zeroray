@@ -1,3 +1,6 @@
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
 # Build, vet, lint, unit tests and the generated-code drift check.
 name: CI
 
@@ -5,12 +8,16 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # release.yml runs this workflow before it builds a release.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the caller's name when release.yml calls this
+  # workflow, so a release does not queue behind the push run of its tag.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -27,7 +34,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: opentofu/setup-opentofu@v2
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: ${{ env.TOFU_VERSION }}
           tofu_wrapper: false
@@ -58,6 +65,32 @@ jobs:
       - name: Generated code and docs are up to date
         run: make check-generated
 
+  # The same unit tests driven by the Terraform CLI, at the oldest version
+  # with write-only attributes. The acceptance tests and examples run with
+  # OpenTofu only.
+  terraform:
+    name: Unit tests with Terraform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TERRAFORM_VERSION: "1.11.4"
+      # terraform_1.11.4_linux_amd64.zip in the release's SHA256SUMS.
+      TERRAFORM_SHA256: 1ce994251c00281d6845f0f268637ba50c0005657eb3cf096b92f753b42ef4dc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Terraform
+        run: |
+          zip="$RUNNER_TEMP/terraform.zip"
+          curl -sSfL -o "$zip" "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          echo "$TERRAFORM_SHA256  $zip" | sha256sum -c -
+          unzip -q -d "$RUNNER_TEMP/terraform" "$zip"
+          "$RUNNER_TEMP/terraform/terraform" version
+      - name: Unit tests
+        run: TF_ACC_TERRAFORM_PATH="$RUNNER_TEMP/terraform/terraform" go test -count=1 ./...
+
   lint:
     name: golangci-lint
     runs-on: ubuntu-24.04
@@ -69,7 +102,7 @@ jobs:
           go-version-file: go.mod
       # Built from source with the Go version of go.mod, so the linter
       # understands the module's language version.
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
           install-mode: goinstall

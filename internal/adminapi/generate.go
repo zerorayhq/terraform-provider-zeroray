@@ -1,3 +1,6 @@
+// Copyright (c) ZeroRay contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package adminapi holds the Go types and HTTP client generated from the
 // vendored ZeroRay Admin API description (api/openapi/admin.yaml, IF-1) by
 // oapi-codegen. Regenerate with make generate; do not edit admin.gen.go.
