@@ -232,6 +232,14 @@ func clearStrings[V interface {
 // before the attribute plan modifiers run; a modifier that plans a cleared
 // value or a default (nullStringIfParentSet, personIDClaimDefault) changes
 // the plan after that check. Call it from ModifyPlan.
+//
+// It covers the computed attributes that change on every write and are not
+// kept with UseStateForUnknown: etag (the new version, which the next
+// If-Match needs) and updated_at. created_at and id keep their state value;
+// attributes a write derives (password_set, admin_client_secret_set, ...)
+// are planned by their own resources. Without it, such an update would be
+// planned with the old etag and fail with "Provider produced inconsistent
+// result after apply".
 func unknownOnUpdate(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
 		return

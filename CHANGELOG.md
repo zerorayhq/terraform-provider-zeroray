@@ -12,6 +12,21 @@ The vendored `api/openapi/admin.yaml` and the generated client follow zerorayhq/
 optional member that has no default, and write responses equal the following read, timestamps included. The
 acceptance workflow installs ZeroRay from the same commit, so this provider needs a ZeroRay version with that change.
 
+#### Migration notes
+
+- **`zeroray_identity_provider` `person_id_claim`**: while the attribute is absent from the configuration, the
+  provider now plans the default instead of keeping the stored value. An existing or imported keycloak provider
+  with another claim and no `person_id_claim` in its configuration is reset to `sub` on the next apply. The reset
+  clears the stored person keys of its users (ADR-0069 decision 5 of zerorayhq/zeroray) until each user signs in
+  again or a claim refresh reads the new claim, and until then those users can neither request nor decide access
+  requests. Add `person_id_claim` with the current value to the configuration to keep it.
+- **`zeroray_application` `remote.credentials.username`, `remote.rdp.domain` and
+  `remote.recording.retention_days`** used to be kept when absent from the configuration. They are now cleared
+  when their block (`credentials`, `rdp`, `recording`) is configured without them; set them to keep the values.
+  An omitted block still keeps ZeroRay's values.
+- **Admin client**: removing `admin_client_id` or changing it ends the admin sessions established through the
+  identity provider, including your own; the plan shows a warning.
+
 #### Changed
 
 - **Removing an optional attribute clears it in place** instead of replacing the resource, keeping the stored value

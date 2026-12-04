@@ -96,8 +96,9 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"the matching `*_wo_version` changes, and are never stored in plan or state. They need OpenTofu or " +
 			"Terraform 1.11 or later. Attributes marked as kept when unset are not managed while they are absent " +
 			"from the configuration; other optional attributes are cleared in place when removed.\n\n" +
-			"~> **Removing or replacing the admin client ends admin sessions.** Removing `admin_client_id`, or " +
-			"changing it to another client ID, removes the stored admin client secret and ends every active admin " +
+			"~> **Removing or replacing the admin client ends admin sessions.** Removing `admin_client_id` removes " +
+			"the admin client and its stored secret; changing it to another client ID replaces (or, without " +
+			"`admin_client_secret_wo`, removes) the stored admin client secret. Either ends every active admin " +
 			"session established through this identity provider at once (each end is audited as a termination), " +
 			"including the session of an administrator who applies the change through it. Admin role mappings and " +
 			"the approver identity provider setting that name the provider stay, but match no login until an admin " +
@@ -159,7 +160,13 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				Optional: true, Computed: true, PlanModifiers: []planmodifier.String{personIDClaimDefault{}},
 				Validators: []validator.String{stringvalidator.LengthBetween(1, 100)},
 				MarkdownDescription: "Claim that identifies the same person in the portal and admin clients' ID tokens " +
-					"(keycloak only; default `sub`, null for entra). Removing it resets it to the default in place.",
+					"(keycloak only; default `sub`, null for entra). Removing it resets it to the default in place.\n\n" +
+					"~> **Set it to keep a custom claim.** While the attribute is absent from the configuration, the " +
+					"provider plans the default: an existing or imported keycloak provider with another claim is reset " +
+					"to `sub` on the next apply. The reset clears the stored person keys of its users (ADR-0069 decision " +
+					"5 of zerorayhq/zeroray) until each user signs in again or a claim refresh reads the new claim; until " +
+					"then those users can neither request nor decide access requests. Add `person_id_claim` with the " +
+					"current value to keep it.",
 			},
 			"entra": schema.SingleNestedAttribute{
 				Optional:      true,
@@ -187,8 +194,10 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"admin_client_id": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "OIDC client ID of the separate admin client. Unset disallows admin login through this " +
-					"provider. Removing it removes the admin client and its stored secret in place. Removing or changing " +
-					"it ends the admin sessions established through this provider (see the warning above).",
+					"provider. Removing it removes the admin client and its stored secret in place; changing it replaces " +
+					"(or, without `admin_client_secret_wo`, removes) the stored admin client secret. Removing or changing " +
+					"it ends the admin sessions established through this provider (see the warning above), and the plan " +
+					"warns about it.",
 			},
 			"admin_client_secret_wo": schema.StringAttribute{
 				Optional: true, WriteOnly: true, Sensitive: true,
@@ -245,9 +254,28 @@ func (personIDClaimDefault) PlanModifyString(ctx context.Context, req planmodifi
 	}
 }
 
-// ModifyPlan: see unknownOnUpdate (person_id_claim's default).
+// ModifyPlan plans etag and updated_at as unknown when person_id_claim's
+// default alone makes the plan an update (unknownOnUpdate), and warns when
+// the plan removes or changes the admin client ID: ZeroRay then ends every
+// admin session established through the provider (ADR-0075).
 func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	unknownOnUpdate(ctx, req, resp)
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var prior, planned types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("admin_client_id"), &prior)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("admin_client_id"), &planned)...)
+	if prior.IsNull() || prior.IsUnknown() || planned.IsUnknown() || planned.Equal(prior) {
+		return
+	}
+	what := fmt.Sprintf("changes the admin client ID from %q to %q", prior.ValueString(), planned.ValueString())
+	if planned.IsNull() {
+		what = fmt.Sprintf("removes the admin client %q and its stored secret", prior.ValueString())
+	}
+	resp.Diagnostics.AddAttributeWarning(path.Root("admin_client_id"), "Admin sessions will end",
+		"This plan "+what+". When it is applied, ZeroRay ends every active admin session established through "+
+			"this identity provider, including your own if you signed in to the admin UI through it.")
 }
 
 func entraRemoved(_ context.Context, req planmodifier.ObjectRequest, resp *objectplanmodifier.RequiresReplaceIfFuncResponse) {

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -570,6 +572,93 @@ func TestSettingsClearUpstreamBundle(t *testing.T) {
 					},
 				),
 			},
+		},
+	})
+}
+
+// idpModel builds an identity provider plan or state with admin client
+// ID adminID (null when empty).
+func idpModel(adminID string) identityProviderModel {
+	m := identityProviderModel{
+		ID: types.StringValue("0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a00"), DisplayName: types.StringValue("Corp"),
+		Type: types.StringValue("keycloak"), Issuer: types.StringValue("https://kc.example.com/realms/corp"),
+		ClientID: types.StringValue("portal"), Scopes: types.ListNull(types.StringType),
+		Claims: types.ObjectNull(idpClaimsTypes), Entra: types.ObjectNull(idpEntraTypes),
+		EmailDomains: types.ListNull(types.StringType), PersonIDClaim: types.StringValue("sub"),
+		ETag: types.StringValue(`"r1"`), UpdatedAt: types.StringValue("2026-12-04T00:00:00Z"),
+	}
+	if adminID != "" {
+		m.AdminClientID = types.StringValue(adminID)
+	}
+	return m
+}
+
+// TestIdentityProviderAdminClientWarning: removing or changing the admin
+// client ID warns at plan time that the admin sessions end; other plans do
+// not (FR-ADM-06, FR-IDN-06).
+func TestIdentityProviderAdminClientWarning(t *testing.T) {
+	ctx := context.Background()
+	r := &identityProviderResource{}
+	var sr fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &sr)
+	cases := []struct {
+		name, prior, planned string
+		warn                 bool
+	}{
+		{"removed", "admin", "", true},
+		{"changed", "admin", "admin-2", true},
+		{"unchanged", "admin", "admin", false},
+		{"added", "", "admin", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state := tfsdk.State{Schema: sr.Schema}
+			plan := tfsdk.Plan{Schema: sr.Schema}
+			sm, pm := idpModel(c.prior), idpModel(c.planned)
+			if diags := state.Set(ctx, &sm); diags.HasError() {
+				t.Fatal(diags)
+			}
+			if diags := plan.Set(ctx, &pm); diags.HasError() {
+				t.Fatal(diags)
+			}
+			resp := fwresource.ModifyPlanResponse{Plan: plan}
+			r.ModifyPlan(ctx, fwresource.ModifyPlanRequest{State: state, Plan: plan, Config: tfsdk.Config{Schema: sr.Schema, Raw: plan.Raw}}, &resp)
+			if resp.Diagnostics.HasError() {
+				t.Fatal(resp.Diagnostics)
+			}
+			got := resp.Diagnostics.WarningsCount() > 0
+			if got != c.warn {
+				t.Fatalf("warning = %v, want %v: %v", got, c.warn, resp.Diagnostics)
+			}
+			if got && !strings.Contains(resp.Diagnostics.Warnings()[0].Detail(), "including your own") {
+				t.Errorf("warning does not mention the operator's own session: %s", resp.Diagnostics.Warnings()[0].Detail())
+			}
+		})
+	}
+}
+
+// TestEntraIdentityProviderPersonIDClaim: an entra provider without
+// person_id_claim plans null and has no diff after apply (FR-ADM-06).
+func TestEntraIdentityProviderPersonIDClaim(t *testing.T) {
+	f := newFakeAPI(t)
+	cfg := fakeProviderConfig(f) + `
+resource "zeroray_identity_provider" "entra" {
+  display_name     = "Entra"
+  type             = "entra"
+  issuer           = "https://login.microsoftonline.com/0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a01/v2.0"
+  client_id        = "portal"
+  client_secret_wo = "portal-secret"
+  entra = {
+    tenant_id = "0193a3e5-6c1e-7a40-9b6e-2f1c4d5e6a01"
+  }
+}
+`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		CheckDestroy:             checkDestroyed(f, "identity-providers"),
+		Steps: []resource.TestStep{
+			{Config: cfg, Check: resource.TestCheckNoResourceAttr("zeroray_identity_provider.entra", "person_id_claim")},
+			{Config: cfg, ConfigPlanChecks: expectNoop()},
 		},
 	})
 }
