@@ -1,14 +1,18 @@
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
 # GoReleaser configuration for the OpenTofu and Terraform registries: zip
 # archives per platform, a SHA256SUMS file signed with the project's
-# release key (GPG), the registry manifest and the third-party notice of
-# ADR-0070 decision 3 (zerorayhq/zeroray). See README.md, "Releasing".
+# release key (GPG) and the registry manifest. Every archive carries the
+# third-party notice of ADR-0070 decision 3 (zerorayhq/zeroray) with the
+# licence and NOTICE files of the modules linked into that platform's
+# binary. See README.md, "Releasing".
 version: 2
 
 before:
   hooks:
     - go mod download
-    - mkdir -p dist-extra
-    - scripts/third-party-notice.sh dist-extra/THIRD_PARTY_NOTICES.md
+    - scripts/third-party-notice.sh install
 
 builds:
   - env:
@@ -28,14 +32,19 @@ builds:
       - goos: windows
         goarch: arm
     binary: "{{ .ProjectName }}_v{{ .Version }}"
+    hooks:
+      post:
+        - cmd: scripts/third-party-notice.sh notice {{ .Os }} {{ .Arch }} dist-extra/{{ .Os }}_{{ .Arch }}
 
 archives:
   - formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
-      - src: dist-extra/THIRD_PARTY_NOTICES.md
+      - src: "dist-extra/{{ .Os }}_{{ .Arch }}/THIRD_PARTY_NOTICES.md"
         strip_parent: true
+      - src: "dist-extra/{{ .Os }}_{{ .Arch }}/third_party_licenses/**/*"
+        dst: third_party_licenses
 
 checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
@@ -59,7 +68,6 @@ release:
   extra_files:
     - glob: terraform-registry-manifest.json
       name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
-    - glob: dist-extra/THIRD_PARTY_NOTICES.md
   draft: true
 
 changelog:
