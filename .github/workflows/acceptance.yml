@@ -1,0 +1,158 @@
+# Acceptance on k3d (FR-ADM-07, ADR-0070 of zerorayhq/zeroray): installs
+# ZeroRay from the commit pinned in api/openapi/SOURCE with that commit's
+# deploy/ci/k3d-install.sh (as its own end-to-end workflow does), creates
+# API tokens through the Admin API, runs the acceptance tests and applies
+# examples/http-application with OpenTofu: apply, an empty re-plan, destroy.
+name: Acceptance on k3d
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      zeroray_ref:
+        description: "zerorayhq/zeroray commit, tag or branch to install (default: the commit in api/openapi/SOURCE)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acceptance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TOFU_VERSION: "1.13.11"
+
+jobs:
+  k3d:
+    name: ZeroRay on k3d, acceptance tests and example
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      KEEP_CLUSTER: "1"
+      E2E_ENV_FILE: /tmp/e2e/e2e.env
+      # The backup drill checks the installation, not the Admin API.
+      BACKUP_DRILL: "0"
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
+      - uses: actions/checkout@v7
+      - name: ZeroRay commit under test
+        id: pin
+        env:
+          INPUT_REF: ${{ inputs.zeroray_ref }}
+        run: |
+          ref=${INPUT_REF:-$(sed -n 's/^commit=//p' api/openapi/SOURCE)}
+          [ -n "$ref" ] || { echo "no commit in api/openapi/SOURCE" >&2; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "ZeroRay under test: zerorayhq/zeroray@$ref" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v7
+        with:
+          repository: zerorayhq/zeroray
+          ref: ${{ steps.pin.outputs.ref }}
+          path: zeroray
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            zeroray/go.sum
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@v5
+      - name: Install k3d
+        run: curl -sSfL https://raw.githubusercontent.com/k3d-io/k3d/v5.8.3/install.sh | TAG=v5.8.3 bash
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - name: Install ZeroRay on k3d
+        working-directory: zeroray
+        run: |
+          mkdir -p /tmp/e2e
+          deploy/ci/k3d-install.sh || { ci/scripts/k3d-diagnostics.sh install; exit 1; }
+      # The installation's break-glass token (System Administrator) creates
+      # two API tokens that expire in a day: the provider never uses the
+      # break-glass token itself (ADR-0070 decision 2). Policies and policy
+      # assignments need the Policy Administrator role (section 5.9).
+      - name: API tokens for the provider
+        run: |
+          set -a; . "$E2E_ENV_FILE"; set +a
+          umask 077
+          printf 'Authorization: Bearer %s\n' "$ZERORAY_E2E_ADMIN_TOKEN" > "$RUNNER_TEMP/auth.header"
+          expires=$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)
+          token() {
+            curl -sS --fail-with-body --cacert "$ZERORAY_E2E_CA_FILE" -H "@$RUNNER_TEMP/auth.header" \
+              -H 'Content-Type: application/json' -X POST "$ZERORAY_E2E_ADMIN_URL/api-tokens" \
+              --data-binary "{\"name\":\"tofu-$1-$GITHUB_RUN_ID\",\"role\":\"$2\",\"expires_at\":\"$expires\"}" \
+              | jq -er .token
+          }
+          sa=$(token sysadmin "System Administrator")
+          pa=$(token policy "Policy Administrator")
+          rm -f "$RUNNER_TEMP/auth.header"
+          echo "::add-mask::$sa"
+          echo "::add-mask::$pa"
+          {
+            echo "ZERORAY_ENDPOINT=$ZERORAY_E2E_ADMIN_URL"
+            echo "ZERORAY_CA_FILE=$ZERORAY_E2E_CA_FILE"
+            echo "ZERORAY_API_TOKEN=$sa"
+            echo "ZERORAY_POLICY_API_TOKEN=$pa"
+          } >> "$GITHUB_ENV"
+      - name: Acceptance tests (FR-ADM-06, FR-ADM-07)
+        run: |
+          mkdir -p bin
+          TF_ACC=1 go test -count=1 -timeout 30m -run '^TestAcc' -json ./internal/provider/ > bin/go-test-acc.json || rc=$?
+          jq -rj 'select(.Action == "output") | .Output' bin/go-test-acc.json | tail -200
+          jq -e -s 'any(.[]; .Test == "TestAccHTTPApplicationWithPolicy" and .Action == "pass")' bin/go-test-acc.json >/dev/null \
+            || { echo "::error::TestAccHTTPApplicationWithPolicy did not pass"; rc=${rc:-1}; }
+          exit "${rc:-0}"
+      - name: Example http-application (apply, empty re-plan, destroy)
+        run: |
+          go build -o "$RUNNER_TEMP/plugins/terraform-provider-zeroray" .
+          cat > "$RUNNER_TEMP/tofurc" <<EOF
+          provider_installation {
+            dev_overrides {
+              "registry.opentofu.org/zerorayhq/zeroray" = "$RUNNER_TEMP/plugins"
+            }
+            direct {}
+          }
+          EOF
+          export TF_CLI_CONFIG_FILE="$RUNNER_TEMP/tofurc" TF_IN_AUTOMATION=1
+          export TF_VAR_endpoint="$ZERORAY_ENDPOINT" TF_VAR_admin_token="$ZERORAY_API_TOKEN" \
+            TF_VAR_policy_token="$ZERORAY_POLICY_API_TOKEN" TF_VAR_ca_bundle_file="$ZERORAY_CA_FILE" \
+            TF_VAR_name_suffix="ci-$GITHUB_RUN_ID"
+          cd examples/http-application
+          tofu apply -auto-approve -input=false
+          tofu output application_url
+          rc=0
+          tofu plan -detailed-exitcode -input=false || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error::the re-plan after apply is not empty (exit code $rc)"
+            tofu destroy -auto-approve -input=false || true
+            exit 1
+          fi
+          tofu destroy -auto-approve -input=false
+          [ "$(tofu state list | wc -l)" = 0 ] || { echo "::error::state not empty after destroy"; tofu state list; exit 1; }
+          left=$(curl -sS --fail-with-body --cacert "$ZERORAY_CA_FILE" -H "Authorization: Bearer $ZERORAY_API_TOKEN" \
+            "$ZERORAY_ENDPOINT/applications?q=web-ci-$GITHUB_RUN_ID" | jq '.items | length')
+          [ "$left" = 0 ] || { echo "::error::$left application(s) left after destroy"; exit 1; }
+          echo "Example http-application: apply, empty re-plan and destroy passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Diagnostics
+        if: failure()
+        working-directory: zeroray
+        run: ci/scripts/k3d-diagnostics.sh provider || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: acceptance
+          path: |
+            bin/go-test-acc.json
+            zeroray/bin/e2e/diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
