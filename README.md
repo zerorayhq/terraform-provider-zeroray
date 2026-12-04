@@ -4,7 +4,7 @@ Manages [ZeroRay](https://github.com/zerorayhq/zeroray), the self-hosted, client
 code. The provider talks to ZeroRay only through the public Admin API (`/api/admin/v1`, IF-1) with an API token
 (requirements FR-ADM-06 and FR-ADM-07, ADR-0070 of the ZeroRay repository).
 
-Status: **phase 1** of [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160). Not yet published to
+Status: **phase 2** of [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160). Not yet published to
 a registry.
 
 ## Requirements
@@ -13,9 +13,10 @@ a registry.
 - A ZeroRay version whose Admin API matches `api/openapi/admin.yaml` (the commit is recorded in
   `api/openapi/SOURCE`).
 - API tokens created in the admin UI or with `POST /api/admin/v1/api-tokens`. Section 5.9 of the ZeroRay specification
-  separates the roles: a **System Administrator** token manages applications, ray groups, identity providers and
-  settings; a **Policy Administrator** token manages policies and policy assignments. A configuration that manages
-  both uses two provider configurations (`alias`), as `examples/http-application` does.
+  separates the roles: a **System Administrator** token manages applications, ray groups, identity providers, settings,
+  certificates, SIEM destinations and admin role mappings; a **Policy Administrator** token manages policies, policy
+  assignments and webhook endpoints. A configuration that manages both uses two provider configurations (`alias`), as
+  `examples/http-application` and `examples/siem-and-webhook` do.
 
 ## Usage
 
@@ -37,9 +38,10 @@ private CA, `insecure_skip_verify` (`ZERORAY_INSECURE_SKIP_VERIFY`, tests only) 
 
 Documentation for every resource and data source is in [`docs/`](docs/), generated from the schema and the examples in
 [`examples/`](examples/). [`examples/http-application`](examples/http-application/main.tf) publishes an HTTP
-application with a policy end to end.
+application with a policy end to end; [`examples/siem-and-webhook`](examples/siem-and-webhook/main.tf) exports audit
+events to a SIEM and gates a policy on an external posture check.
 
-### Resources (phase 1)
+### Resources
 
 | Resource | Admin API | Notes |
 |---|---|---|
@@ -49,8 +51,31 @@ application with a policy end to end.
 | `zeroray_policy` | `/policies` | Policy Administrator; `document` is JSON (`jsonencode`) |
 | `zeroray_ray_group` | `/ray-groups` | |
 | `zeroray_settings` | `/settings` | singleton; only configured attributes are managed; destroy leaves the settings |
+| `zeroray_webhook_endpoint` | `/webhook-endpoints` | Policy Administrator; `hmac_secret_wo` is write-only (phase 2) |
+| `zeroray_siem_destination` | `/siem-destinations` | default port follows `transport` (phase 2) |
+| `zeroray_admin_role_mapping` | `/admin-role-mappings` | the last System Administrator mapping cannot be removed while break-glass is off (phase 2) |
+| `zeroray_certificate` | `/certificates` | sources `self_signed`, `upload` (`private_key_pem_wo` is write-only) and `acme` (phase 2) |
 
-Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`, `zeroray_current_user`.
+Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`, `zeroray_current_user`,
+`zeroray_identity_providers` and `zeroray_data_planes` (phase 2).
+
+### Not managed as resources
+
+Rays and data planes have mutable resources in `admin.yaml`; the coverage test (below) lists them as deliberately
+not managed:
+
+- **Rays** (`/rays`): a ray record is created when a ray enrolls with an enrollment token, not through the Admin API.
+  The API can only rename a ray or change its description, and delete it after it was revoked (409 otherwise). A
+  resource could therefore neither create nor destroy the object it manages: it would adopt an existing ray on
+  create and on destroy either forget it or revoke it, both surprising for `tofu destroy`. Renaming a ray is an
+  operational change, not configuration. Read rays with the `zeroray_rays` data source. This can be revisited
+  together with the enrollment token decision below, since an enrolled ray is also what an acceptance test of such a
+  resource would need.
+- **Data planes** (`/dataplanes`): replicas join with a data plane join token; the API has no update operation, only
+  revoke and delete of a revoked or expired replica. Read them with the `zeroray_data_planes` data source.
+
+Sessions, access requests, temporary grants, recordings, issues and audit events are runtime records with actions
+(terminate, approve, revoke, export), not configuration; the provider does not manage them either.
 
 ### Behaviour
 
@@ -67,8 +92,13 @@ Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, 
 - **Problem details** (RFC 9457) from the API become diagnostics with title, type, code, detail, field errors and the
   request ID.
 - Optional attributes documented as "kept when unset" are not managed while they are absent from the configuration.
-  The Admin API's merge patch cannot clear some values (for example an application's `http.tls_server_name` or an
-  identity provider's admin client); removing them from the configuration replaces the resource.
+- **Values that cannot be cleared.** The Admin API's merge patch treats `null` as "no change" for some optional fields
+  ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)). Where the control plane accepts `""` as
+  "not set" (for example a webhook endpoint's `ca_bundle_pem`, a SIEM destination's TLS settings, an ACME
+  `dns_provider`), removing the attribute sends `""` and clears it in place. Where it does not, removing the attribute
+  replaces the resource, and the attribute's documentation says so: `zeroray_application` `http.ca_bundle_pem` and
+  `http.tls_server_name`, `zeroray_identity_provider` `admin_client_id` and `entra`, `zeroray_certificate`
+  `acme.account_email`. The provider does not work around this in any other way.
 
 ## Development
 
@@ -98,7 +128,8 @@ make docs test
 ```
 
 `TestEveryMutableResourceHasAProviderResource` fails when `admin.yaml` has a mutable resource (an operation with a
-required `If-Match`) that neither a provider resource nor the pending list of phase 2 covers.
+required `If-Match`) or a top-level collection with a create operation that neither a provider resource, the list of
+collections not managed as resources nor the list of pending decisions covers.
 
 ### Acceptance tests
 
@@ -114,8 +145,9 @@ required `If-Match`) that neither a provider resource nor the pending list of ph
 The workflow `.github/workflows/acceptance.yml` does this on every pull request and on demand: it checks out
 zerorayhq/zeroray at the commit in `api/openapi/SOURCE` (or the `zeroray_ref` input), installs it on k3d with
 `deploy/ci/k3d-install.sh`, creates the two API tokens with the installation's break-glass token, runs the acceptance
-tests and applies `examples/http-application` with OpenTofu: `tofu apply`, a re-plan that must be empty, and
-`tofu destroy`.
+tests and applies `examples/http-application` and `examples/siem-and-webhook` with OpenTofu: `tofu apply`, a re-plan
+that must be empty, and `tofu destroy`; for the second it also checks that the write-only HMAC secret is not in the
+state.
 
 ## Releasing
 
@@ -133,22 +165,24 @@ them:
 The public key must be registered with the OpenTofu registry and the Terraform registry before the first release is
 published there.
 
-## Phase 2 (to do)
+## Open items
 
 Tracked in [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160):
 
-- Resources: `zeroray_webhook_endpoint` (write-only HMAC secret), `zeroray_siem_destination`,
-  `zeroray_admin_role_mapping`, certificates (uploaded private keys, write-only), rays (adopting an enrolled ray to set
-  its name and description) and data planes (delete only), each with import and acceptance tests.
-- Temporary grants (`/temporary-grants`: list, read and revoke only; the resource model needs a decision).
-- API tokens and enrollment tokens: create-only objects whose secret the API returns once. ADR-0070 leaves open
-  whether they become resources (secret as a sensitive value in state) or ephemeral resources; the provider does not
-  manage them until the owner decides.
-- Data sources: data planes, identity providers, and a single-object data source for every resource (by ID or name).
-- Publishing: register the release key, publish to the OpenTofu and Terraform registries, state the supported ZeroRay
-  versions per release.
-- Traceability: attach the `go test -json` events of the acceptance run to releases for the ZeroRay traceability
+- **One-time secrets: owner decision pending.** API tokens (`/api-tokens`) and enrollment tokens (`/enrollment-tokens`,
+  ray enrollment and data plane join tokens) are create-only objects whose secret the API returns once. ADR-0070
+  leaves open whether they become resources (secret as a sensitive value in state) or ephemeral resources; the
+  provider does not manage them until the owner decides. The coverage test lists them as pending.
+- **Temporary grants** (`/temporary-grants`: list, read and revoke only): a data source could list them; revoking is an
+  action, not configuration.
+- **Single-object data sources** for every resource (by ID or name).
+- **Publishing:** the release key (`GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`) is not set yet; register it with the OpenTofu
+  and Terraform registries, publish there and state the supported ZeroRay versions per release. The repository has no
+  `main` branch yet.
+- **Traceability:** attach the `go test -json` events of the acceptance run to releases for the ZeroRay traceability
   report.
+- **Clearing optional values** in place for the attributes listed above once
+  [zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190) is resolved.
 
 ## Licence
 

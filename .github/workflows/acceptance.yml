@@ -2,7 +2,8 @@
 # ZeroRay from the commit pinned in api/openapi/SOURCE with that commit's
 # deploy/ci/k3d-install.sh (as its own end-to-end workflow does), creates
 # API tokens through the Admin API, runs the acceptance tests and applies
-# examples/http-application with OpenTofu: apply, an empty re-plan, destroy.
+# examples/http-application and examples/siem-and-webhook with OpenTofu:
+# apply, an empty re-plan, destroy.
 name: Acceptance on k3d
 
 on:
@@ -115,12 +116,13 @@ jobs:
           mkdir -p bin
           TF_ACC=1 go test -count=1 -timeout 30m -run '^TestAcc' -json ./internal/provider/ > bin/go-test-acc.json || rc=$?
           jq -rj 'select(.Action == "output") | .Output' bin/go-test-acc.json | tail -200
-          for t in TestAccApplication TestAccPolicyAssignment TestAccIdentityProvider TestAccSettings TestAccDataSources; do
+          for t in TestAccApplication TestAccPolicyAssignment TestAccIdentityProvider TestAccSettings TestAccDataSources \
+            TestAccWebhookEndpoint TestAccSiemDestination TestAccAdminRoleMapping TestAccCertificate; do
             jq -e -s --arg t "$t" 'any(.[]; .Test == $t and .Action == "pass")' bin/go-test-acc.json >/dev/null \
               || { echo "::error::$t did not pass"; rc=${rc:-1}; }
           done
           exit "${rc:-0}"
-      - name: Example http-application (apply, empty re-plan, destroy)
+      - name: Build the provider for the examples
         run: |
           go build -o "$RUNNER_TEMP/plugins/terraform-provider-zeroray" .
           cat > "$RUNNER_TEMP/tofurc" <<EOF
@@ -131,6 +133,8 @@ jobs:
             direct {}
           }
           EOF
+      - name: Example http-application (apply, empty re-plan, destroy)
+        run: |
           export TF_CLI_CONFIG_FILE="$RUNNER_TEMP/tofurc" TF_IN_AUTOMATION=1
           export TF_VAR_endpoint="$ZERORAY_ENDPOINT" TF_VAR_admin_token="$ZERORAY_API_TOKEN" \
             TF_VAR_policy_token="$ZERORAY_POLICY_API_TOKEN" TF_VAR_ca_bundle_file="$ZERORAY_CA_FILE" \
@@ -151,6 +155,36 @@ jobs:
             "$ZERORAY_ENDPOINT/applications?q=web-ci-$GITHUB_RUN_ID" | jq '.items | length')
           [ "$left" = 0 ] || { echo "::error::$left application(s) left after destroy"; exit 1; }
           echo "Example http-application: apply, empty re-plan and destroy passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Example siem-and-webhook (apply, empty re-plan, destroy)
+        run: |
+          export TF_CLI_CONFIG_FILE="$RUNNER_TEMP/tofurc" TF_IN_AUTOMATION=1
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          export TF_VAR_endpoint="$ZERORAY_ENDPOINT" TF_VAR_admin_token="$ZERORAY_API_TOKEN" \
+            TF_VAR_policy_token="$ZERORAY_POLICY_API_TOKEN" TF_VAR_ca_bundle_file="$ZERORAY_CA_FILE" \
+            TF_VAR_name_suffix="ci-$GITHUB_RUN_ID" TF_VAR_webhook_hmac_secret="$secret" TF_VAR_syslog_host="syslog.invalid"
+          cd examples/siem-and-webhook
+          tofu apply -auto-approve -input=false
+          rc=0
+          tofu plan -detailed-exitcode -input=false || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error::the re-plan after apply is not empty (exit code $rc)"
+            tofu destroy -auto-approve -input=false || true
+            exit 1
+          fi
+          if grep -q "$secret" terraform.tfstate; then
+            echo "::error::the write-only HMAC secret was stored in the state"
+            tofu destroy -auto-approve -input=false || true
+            exit 1
+          fi
+          tofu destroy -auto-approve -input=false
+          [ "$(tofu state list | wc -l)" = 0 ] || { echo "::error::state not empty after destroy"; tofu state list; exit 1; }
+          for coll in webhook-endpoints siem-destinations; do
+            left=$(curl -sS --fail-with-body --cacert "$ZERORAY_CA_FILE" -H "Authorization: Bearer $ZERORAY_API_TOKEN" \
+              "$ZERORAY_ENDPOINT/$coll?limit=200" | jq --arg s "ci-$GITHUB_RUN_ID" '[.items[] | select(.name | endswith($s))] | length')
+            [ "$left" = 0 ] || { echo "::error::$left $coll left after destroy"; exit 1; }
+          done
+          echo "Example siem-and-webhook: apply, empty re-plan and destroy passed" >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics
         if: failure()
         working-directory: zeroray
