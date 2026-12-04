@@ -110,7 +110,9 @@ func (r *settingsResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			},
 			"upstream_ca_bundle_pem": schema.StringAttribute{
 				Optional: true, Computed: true, PlanModifiers: keepStr,
-				MarkdownDescription: "Default trust bundle for HTTPS targets (FR-CRT-03).",
+				MarkdownDescription: "Default trust bundle for HTTPS targets (FR-CRT-03). Unset keeps the current value " +
+					"(like every attribute of this resource); set it to `\"\"` to clear the bundle in place, so that " +
+					"only the private ACME root and the system trust store apply.",
 			},
 			"break_glass_enabled": schema.BoolAttribute{
 				Optional: true, Computed: true,
@@ -160,6 +162,15 @@ func (m *settingsModel) fill(s *adminapi.Settings) {
 	m.UpdatedAt = timeValue(s.UpdatedAt)
 }
 
+// keepCleared keeps "" in state for upstream_ca_bundle_pem while the
+// configuration (or the prior state) asks for no bundle and ZeroRay has
+// none: the API reports a cleared bundle as absent.
+func (m *settingsModel) keepCleared(want types.String) {
+	if m.UpstreamCABundlePEM.IsNull() && !want.IsNull() && !want.IsUnknown() && want.ValueString() == "" {
+		m.UpstreamCABundlePEM = types.StringValue("")
+	}
+}
+
 func (r *settingsResource) get(ctx context.Context) (*adminapi.Settings, error) {
 	res, err := r.c.api.GetSettingsWithResponse(ctx)
 	if err = check("read settings", err, res, http.StatusOK); err != nil {
@@ -207,9 +218,16 @@ func (r *settingsResource) patch(ctx context.Context, cfg settingsModel, cur *ad
 		pol.AccessApproverIdpId.Set(id)
 		changed = true
 	}
-	if !cfg.UpstreamCABundlePEM.IsNull() && !cfg.UpstreamCABundlePEM.IsUnknown() && !cfg.UpstreamCABundlePEM.Equal(curModel.UpstreamCABundlePEM) {
-		alloc(&body.UpstreamTrust).CaBundlePem = strPtr(cfg.UpstreamCABundlePEM)
-		changed = true
+	if !cfg.UpstreamCABundlePEM.IsNull() && !cfg.UpstreamCABundlePEM.IsUnknown() {
+		// "" clears the bundle with null (ADR-0075); unset leaves it alone.
+		switch want := cfg.UpstreamCABundlePEM.ValueString(); {
+		case want == "" && !curModel.UpstreamCABundlePEM.IsNull():
+			alloc(&body.UpstreamTrust).CaBundlePem.SetNull()
+			changed = true
+		case want != "" && !cfg.UpstreamCABundlePEM.Equal(curModel.UpstreamCABundlePEM):
+			alloc(&body.UpstreamTrust).CaBundlePem.Set(want)
+			changed = true
+		}
 	}
 	if !cfg.BreakGlassEnabled.IsNull() && !cfg.BreakGlassEnabled.IsUnknown() && !cfg.BreakGlassEnabled.Equal(curModel.BreakGlassEnabled) {
 		alloc(&body.BreakGlass).Enabled = boolPtr(cfg.BreakGlassEnabled)
@@ -261,10 +279,16 @@ func (r *settingsResource) Create(ctx context.Context, req resource.CreateReques
 	}
 	var m settingsModel
 	m.fill(s)
+	m.keepCleared(cfg.UpstreamCABundlePEM)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 
-func (r *settingsResource) Read(ctx context.Context, _ resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *settingsResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state settingsModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	s, err := r.get(ctx)
 	if err != nil {
 		addAPIError(&resp.Diagnostics, "Cannot read settings", "settings", err)
@@ -272,6 +296,7 @@ func (r *settingsResource) Read(ctx context.Context, _ resource.ReadRequest, res
 	}
 	var m settingsModel
 	m.fill(s)
+	m.keepCleared(state.UpstreamCABundlePEM)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 
@@ -295,6 +320,7 @@ func (r *settingsResource) Update(ctx context.Context, req resource.UpdateReques
 	}
 	var m settingsModel
 	m.fill(s)
+	m.keepCleared(cfg.UpstreamCABundlePEM)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 

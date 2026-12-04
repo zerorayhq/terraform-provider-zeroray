@@ -97,15 +97,18 @@ Sessions, access requests, temporary grants, recordings, issues and audit events
 - **Problem details** (RFC 9457) from the API become diagnostics with title, type, code, detail, field errors and the
   request ID.
 - Optional attributes documented as "kept when unset" are not managed while they are absent from the configuration.
-- **Values that cannot be cleared.** The Admin API's merge patch treats `null` as "no change" for some optional fields
-  ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)). Where the control plane accepts `""` as
-  "not set" (for example a webhook endpoint's `ca_bundle_pem`, a SIEM destination's TLS settings, an ACME
-  `dns_provider`), removing the attribute sends `""` and clears it in place. Where it does not, removing the attribute
-  replaces the resource, and the attribute's documentation says so: `zeroray_application` `http.ca_bundle_pem` and
-  `http.tls_server_name`, `zeroray_identity_provider` `admin_client_id` and `entra`, `zeroray_certificate`
-  `acme.account_email`. A few nested attributes are instead kept when removed (the provider does not send them and
-  keeps the stored value): `zeroray_application` `remote.credentials.username`, `remote.rdp.domain` and
-  `remote.recording.retention_days`. The provider does not work around this in any other way.
+- **Clearing optional values.** Removing an optional attribute that has no default clears the value in place: the
+  merge patch sends `null` for it (RFC 7396, ADR-0075 of zerorayhq/zeroray), for example an application's
+  `description`, `http.ca_bundle_pem` or `remote.recording.retention_days`, an identity provider's `admin_client_id`
+  or `email_domains`, a SIEM destination's TLS settings and `classes`, a webhook endpoint's `ca_bundle_pem`, an ACME
+  `account_email` or `dns_provider`. Attributes nested in the optional `http` and `remote` blocks are cleared only
+  while their block is configured; an omitted block keeps ZeroRay's values. Attributes with a server default go back
+  to the default instead (`null` is never sent for them), and `zeroray_identity_provider` `person_id_claim` goes back
+  to `sub` for keycloak. Removing or replacing an identity provider's admin client ends the admin sessions
+  established through it (see the resource's documentation). The settings singleton manages only configured
+  attributes: set `upstream_ca_bundle_pem = ""` to clear the upstream trust bundle. `zeroray_identity_provider`
+  `entra` cannot be removed in place, because the type of a provider cannot change; removing it replaces the
+  provider.
 
 ## Development
 
@@ -202,8 +205,6 @@ Tracked in [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/1
   `main` branch yet.
 - **Traceability:** attach the `go test -json` events of the acceptance run to releases for the ZeroRay traceability
   report.
-- **Clearing optional values** in place for the attributes listed above once
-  [zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190) is resolved.
 
 ## Licence
 

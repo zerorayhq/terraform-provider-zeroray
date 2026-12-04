@@ -29,6 +29,7 @@ import (
 var (
 	_ resource.ResourceWithConfigure   = (*identityProviderResource)(nil)
 	_ resource.ResourceWithImportState = (*identityProviderResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*identityProviderResource)(nil)
 )
 
 type identityProviderResource struct{ c *client }
@@ -94,7 +95,15 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"Client secrets are write-only (`*_secret_wo`): they are sent when the provider is created and whenever " +
 			"the matching `*_wo_version` changes, and are never stored in plan or state. They need OpenTofu or " +
 			"Terraform 1.11 or later. Attributes marked as kept when unset are not managed while they are absent " +
-			"from the configuration.",
+			"from the configuration; other optional attributes are cleared in place when removed.\n\n" +
+			"~> **Removing or replacing the admin client ends admin sessions.** Removing `admin_client_id`, or " +
+			"changing it to another client ID, removes the stored admin client secret and ends every active admin " +
+			"session established through this identity provider at once (each end is audited as a termination), " +
+			"including the session of an administrator who applies the change through it. Admin role mappings and " +
+			"the approver identity provider setting that name the provider stay, but match no login until an admin " +
+			"client is set again; while `policy_access_approver_idp_id` of `zeroray_settings` is unset, removing an " +
+			"admin client can change which provider approvers log in through. Rotating only the admin client secret " +
+			"(`admin_client_secret_wo_version`) keeps the sessions.",
 		Attributes: map[string]schema.Attribute{
 			"id": idAttribute("identity provider"),
 			"display_name": schema.StringAttribute{
@@ -147,16 +156,16 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				},
 			},
 			"person_id_claim": schema.StringAttribute{
-				Optional: true, Computed: true, PlanModifiers: keepString,
+				Optional: true, Computed: true, PlanModifiers: []planmodifier.String{personIDClaimDefault{}},
 				Validators: []validator.String{stringvalidator.LengthBetween(1, 100)},
 				MarkdownDescription: "Claim that identifies the same person in the portal and admin clients' ID tokens " +
-					"(keycloak only; default `sub`). Kept when unset.",
+					"(keycloak only; default `sub`, null for entra). Removing it resets it to the default in place.",
 			},
 			"entra": schema.SingleNestedAttribute{
 				Optional:      true,
 				PlanModifiers: []planmodifier.Object{objectplanmodifier.RequiresReplaceIf(entraRemoved, "Removing entra replaces the identity provider.", "Removing `entra` replaces the identity provider.")},
 				MarkdownDescription: "Entra ID settings; required when `type` is `entra`, rejected otherwise. They cannot be " +
-					"removed in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing them replaces the identity provider.",
+					"removed in place, because the type of a provider cannot change: removing them replaces the identity provider.",
 				Attributes: map[string]schema.Attribute{
 					"tenant_id": schema.StringAttribute{
 						Required:            true,
@@ -171,15 +180,15 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			},
 			"email_domains": schema.ListAttribute{
 				ElementType: types.StringType, Optional: true,
-				Validators:          []validator.List{listvalidator.SizeAtLeast(1), listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
-				MarkdownDescription: "Email domains routed to this provider by home realm discovery (FR-IDN-02).",
+				Validators: []validator.List{listvalidator.SizeAtLeast(1), listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
+				MarkdownDescription: "Email domains routed to this provider by home realm discovery (FR-IDN-02). Removing " +
+					"the attribute clears the list in place.",
 			},
 			"admin_client_id": schema.StringAttribute{
-				Optional:      true,
-				PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
+				Optional: true,
 				MarkdownDescription: "OIDC client ID of the separate admin client. Unset disallows admin login through this " +
-					"provider. The admin client cannot be removed in place " +
-					"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the identity provider.",
+					"provider. Removing it removes the admin client and its stored secret in place. Removing or changing " +
+					"it ends the admin sessions established through this provider (see the warning above).",
 			},
 			"admin_client_secret_wo": schema.StringAttribute{
 				Optional: true, WriteOnly: true, Sensitive: true,
@@ -203,6 +212,42 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"updated_at": updatedAtAttribute(),
 		},
 	}
+}
+
+// personIDClaimDefault plans the control plane's default for
+// person_id_claim while it is not configured: `sub` for keycloak, null for
+// entra (which rejects the attribute). Removing it from the configuration
+// therefore plans the default, and Update clears the stored claim with
+// null (ADR-0075 of zerorayhq/zeroray).
+type personIDClaimDefault struct{}
+
+func (personIDClaimDefault) Description(context.Context) string {
+	return "Defaults to sub for keycloak and null for entra."
+}
+
+func (d personIDClaimDefault) MarkdownDescription(ctx context.Context) string {
+	return d.Description(ctx)
+}
+
+func (personIDClaimDefault) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if !req.ConfigValue.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var typ types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &typ)...)
+	switch {
+	case typ.IsUnknown():
+		resp.PlanValue = types.StringUnknown()
+	case typ.ValueString() == "keycloak":
+		resp.PlanValue = types.StringValue("sub")
+	default:
+		resp.PlanValue = types.StringNull()
+	}
+}
+
+// ModifyPlan: see unknownOnUpdate (person_id_claim's default).
+func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	unknownOnUpdate(ctx, req, resp)
 }
 
 func entraRemoved(_ context.Context, req planmodifier.ObjectRequest, resp *objectplanmodifier.RequiresReplaceIfFuncResponse) {
@@ -282,7 +327,7 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 		ClientId:      plan.ClientID.ValueString(),
 		ClientSecret:  strPtr(cfg.ClientSecretWO),
 		Scopes:        listStrings(ctx, plan.Scopes, &resp.Diagnostics),
-		PersonIdClaim: strPtr(plan.PersonIDClaim),
+		PersonIdClaim: strPtr(cfg.PersonIDClaim),
 		EmailDomains:  listStrings(ctx, plan.EmailDomains, &resp.Diagnostics),
 		Enabled:       boolPtr(plan.Enabled),
 	}
@@ -388,8 +433,14 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 			changed = true
 		}
 	}
-	if !plan.PersonIDClaim.IsUnknown() && !plan.PersonIDClaim.Equal(state.PersonIDClaim) && !plan.PersonIDClaim.IsNull() {
-		body.PersonIdClaim, changed = strPtr(plan.PersonIDClaim), true
+	if !plan.PersonIDClaim.IsUnknown() && !plan.PersonIDClaim.Equal(state.PersonIDClaim) {
+		if cfg.PersonIDClaim.IsNull() {
+			// Back to the default: null clears the stored claim.
+			body.PersonIdClaim.SetNull()
+		} else {
+			body.PersonIdClaim.Set(plan.PersonIDClaim.ValueString())
+		}
+		changed = true
 	}
 	if !plan.Entra.Equal(state.Entra) {
 		if e := objectAs[idpEntraModel](ctx, plan.Entra, &resp.Diagnostics); e != nil {
@@ -404,20 +455,22 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 		}
 	}
 	if !plan.EmailDomains.Equal(state.EmailDomains) {
-		domains := listStrings(ctx, plan.EmailDomains, &resp.Diagnostics)
-		if domains == nil {
-			domains = &[]string{}
-		}
-		body.EmailDomains, changed = domains, true
+		body.EmailDomains, changed = clearStrings(ctx, plan.EmailDomains, state.EmailDomains, &resp.Diagnostics), true
 	}
 	adminIDChanged := !plan.AdminClientID.Equal(state.AdminClientID)
 	adminSecret := writeOnlyVersionChanged(plan.AdminClientSecretWOVersion, state.AdminClientSecretWOVersion) || adminIDChanged
-	if !plan.AdminClientID.IsNull() && (adminIDChanged || adminSecret && !cfg.AdminClientSecretWO.IsNull()) {
-		o := alloc(&body.AdminClient)
-		o.ClientId = strPtr(plan.AdminClientID)
+	switch {
+	case plan.AdminClientID.IsNull() && adminIDChanged:
+		// Removes the admin client and its secret; ZeroRay ends the admin
+		// sessions established through it (ADR-0075).
+		body.AdminClient.SetNull()
+		changed = true
+	case !plan.AdminClientID.IsNull() && (adminIDChanged || adminSecret && !cfg.AdminClientSecretWO.IsNull()):
+		o := adminapi.IdentityProviderAdminClientUpdate{ClientId: strPtr(plan.AdminClientID)}
 		if adminSecret {
 			o.ClientSecret = strPtr(cfg.AdminClientSecretWO)
 		}
+		body.AdminClient.Set(o)
 		changed = true
 	}
 	if !plan.Enabled.Equal(state.Enabled) {

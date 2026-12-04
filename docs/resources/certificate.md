@@ -85,9 +85,9 @@ Required:
 
 Optional:
 
-- `account_email` (String) Contact email of the ACME account. It cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the certificate.
+- `account_email` (String) Contact email of the ACME account. Removing it clears it in place, so the account has no contact address.
 - `challenge` (String) `dns-01` (default; answered by the control plane through `dns_provider`) or `tls-alpn-01` (answered by every data plane replica on port 443).
-- `dns_provider` (String) DNS provider for `dns-01`, for example `google-cloud-dns`.
+- `dns_provider` (String) DNS provider for `dns-01`, for example `google-cloud-dns`. Removing it clears it in place, as needed when `challenge` changes from `dns-01` to `tls-alpn-01`.
 
 ## Import
 

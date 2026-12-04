@@ -323,20 +323,20 @@ func (r *siemDestinationResource) Update(ctx context.Context, req resource.Updat
 	if !plan.Format.Equal(state.Format) {
 		body.Format = ptr(adminapi.SiemDestinationUpdateFormat(plan.Format.ValueString()))
 	}
-	// An empty string clears one TLS setting; the control plane cannot
-	// tell "tls": null from an absent member.
-	if !plan.TLSServerName.Equal(state.TLSServerName) {
-		alloc(&body.Tls).ServerName = clearable(plan.TLSServerName)
-	}
-	if !plan.TLSCABundlePEM.Equal(state.TLSCABundlePEM) {
-		alloc(&body.Tls).CaBundlePem = clearable(plan.TLSCABundlePEM)
+	// null clears a TLS setting, "tls": null both (ADR-0075).
+	if !plan.TLSServerName.Equal(state.TLSServerName) || !plan.TLSCABundlePEM.Equal(state.TLSCABundlePEM) {
+		if plan.TLSServerName.IsNull() && plan.TLSCABundlePEM.IsNull() {
+			body.Tls.SetNull()
+		} else {
+			body.Tls.Set(adminapi.SiemDestinationTlsUpdate{
+				ServerName:  clearString(plan.TLSServerName, state.TLSServerName),
+				CaBundlePem: clearString(plan.TLSCABundlePEM, state.TLSCABundlePEM),
+			})
+		}
 	}
 	if !plan.Classes.Equal(state.Classes) {
-		classes := []adminapi.SiemDestinationUpdateClasses{}
-		for _, c := range setStrings(ctx, plan.Classes, &resp.Diagnostics) {
-			classes = append(classes, adminapi.SiemDestinationUpdateClasses(c))
-		}
-		body.Classes = &classes
+		// null exports all classes again.
+		body.Classes = clearStrings(ctx, plan.Classes, state.Classes, &resp.Diagnostics)
 	}
 	if resp.Diagnostics.HasError() {
 		return

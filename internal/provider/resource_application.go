@@ -17,10 +17,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -134,7 +132,9 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 	// drops a prior object whose optional-only attributes hold values when
 	// the object is not configured, which would plan a change on every run.
 	keepObject := []planmodifier.Object{objectplanmodifier.UseStateForUnknown()}
-	keepString := []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
+	// Optional values without a server default: absent from a configured
+	// block, they are planned as null and cleared (ADR-0075).
+	clearStr := []planmodifier.String{nullStringIfParentSet()}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A published application: an HTTP(S) application at `<slug>.<base domain>` or a remote " +
 			"access application (RDP, VNC, SSH, telnet) opened from the portal. Rays of `ray_group_id` dial the target. " +
@@ -143,7 +143,8 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"Target credentials are write-only (`credentials_*_wo`): they are sent to ZeroRay when created and whenever " +
 			"`credentials_wo_version` changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later.\n\n" +
 			"The `http` and `remote` blocks are optional: when a block is omitted, ZeroRay's values are kept and shown, " +
-			"not managed.",
+			"not managed. Within a configured block (and its nested `credentials`, `rdp` and `recording` blocks), an " +
+			"attribute with a default returns to it when removed, and an optional value without one is cleared in place.",
 		Attributes: map[string]schema.Attribute{
 			"id": idAttribute("application"),
 			"name": schema.StringAttribute{
@@ -213,16 +214,14 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 						MarkdownDescription: "Verify the target's certificate for protocol `https` (FR-ACC-07). Defaults to `true`.",
 					},
 					"ca_bundle_pem": schema.StringAttribute{
-						Optional: true, Computed: true,
-						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
-						MarkdownDescription: "Trust bundle for the target that replaces the settings' upstream bundle. It cannot be cleared in place " +
-							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.",
+						Optional: true, Computed: true, PlanModifiers: clearStr,
+						MarkdownDescription: "Trust bundle for the target that replaces the settings' upstream bundle. Removing it " +
+							"from a configured `http` block clears it in place, so the settings' upstream bundle applies again.",
 					},
 					"tls_server_name": schema.StringAttribute{
-						Optional: true, Computed: true,
-						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
-						MarkdownDescription: "Server name sent in TLS to the target. It cannot be cleared in place " +
-							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.",
+						Optional: true, Computed: true, PlanModifiers: clearStr,
+						MarkdownDescription: "Server name sent in TLS to the target and verified in its certificate. Removing it " +
+							"from a configured `http` block clears it in place, so the target host is used again.",
 					},
 					"request_timeout_seconds": schema.Int64Attribute{
 						Optional: true, Computed: true, PlanModifiers: []planmodifier.Int64{defaultInt64IfParentSet(60)},
@@ -269,9 +268,8 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 								MarkdownDescription: "`prompt` (default) asks the user; `stored` uses the stored credentials.",
 							},
 							"username": schema.StringAttribute{
-								Optional: true, Computed: true, PlanModifiers: keepString,
-								MarkdownDescription: "Stored user name. Kept when unset; it cannot be cleared in place " +
-									"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).",
+								Optional: true, Computed: true, PlanModifiers: clearStr,
+								MarkdownDescription: "Stored user name. Removing it from a configured `credentials` block clears it in place.",
 							},
 							"password_set": schema.BoolAttribute{
 								Computed:            true,
@@ -293,9 +291,8 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 								MarkdownDescription: "RDP security mode. Defaults to `nla`.",
 							},
 							"domain": schema.StringAttribute{
-								Optional: true, Computed: true, PlanModifiers: keepString,
-								MarkdownDescription: "Windows domain. Kept when unset; it cannot be cleared in place " +
-									"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).",
+								Optional: true, Computed: true, PlanModifiers: clearStr,
+								MarkdownDescription: "Windows domain. Removing it from a configured `rdp` block clears it in place.",
 							},
 							"ignore_certificate": schema.BoolAttribute{
 								Optional: true, Computed: true, PlanModifiers: []planmodifier.Bool{defaultBoolIfParentSet(false)},
@@ -315,11 +312,10 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 							},
 							"retention_days": schema.Int64Attribute{
 								Optional: true, Computed: true,
-								PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+								PlanModifiers: []planmodifier.Int64{nullInt64IfParentSet()},
 								Validators:    []validator.Int64{int64validator.Between(1, 3650)},
-								MarkdownDescription: "Retention of this application's recordings; null uses the settings default. " +
-									"Kept when unset; it cannot be cleared in place " +
-									"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).",
+								MarkdownDescription: "Retention of this application's recordings in days; null uses the settings " +
+									"default. Removing it from a configured `recording` block clears it in place.",
 							},
 						},
 					},
@@ -365,6 +361,7 @@ func (r *applicationResource) ModifyPlan(ctx context.Context, req resource.Modif
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
+	unknownOnUpdate(ctx, req, resp)
 	var plan, state, cfg applicationModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -477,6 +474,31 @@ func (m *applicationModel) fill(ctx context.Context, a *adminapi.Application, di
 	m.ETag = stringValue(a.Etag)
 	m.CreatedAt = timeValue(a.CreatedAt)
 	m.UpdatedAt = timeValue(a.UpdatedAt)
+}
+
+// remotePrior holds the clearable values of the prior remote options, null
+// where the prior state has none (another protocol family, or no block).
+type remotePrior struct {
+	username, domain types.String
+	retentionDays    types.Int64
+}
+
+func priorRemote(ctx context.Context, o types.Object, diags *diag.Diagnostics) remotePrior {
+	p := remotePrior{username: types.StringNull(), domain: types.StringNull(), retentionDays: types.Int64Null()}
+	rm := objectAs[appRemoteModel](ctx, o, diags)
+	if rm == nil {
+		return p
+	}
+	if c := objectAs[appCredentialsModel](ctx, rm.Credentials, diags); c != nil {
+		p.username = c.Username
+	}
+	if d := objectAs[appRDPModel](ctx, rm.RDP, diags); d != nil {
+		p.domain = d.Domain
+	}
+	if rec := objectAs[appRecordingModel](ctx, rm.Recording, diags); rec != nil {
+		p.retentionDays = rec.RetentionDays
+	}
+	return p
 }
 
 // secrets are the write-only credential values of the configuration.
@@ -628,7 +650,7 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 		}
 	}
 	set(!plan.Name.Equal(state.Name), func() { body.Name = strPtr(plan.Name) })
-	set(!plan.Description.Equal(state.Description), func() { body.Description = ptr(plan.Description.ValueString()) })
+	set(!plan.Description.Equal(state.Description), func() { body.Description = clearString(plan.Description, state.Description) })
 	set(!plan.Slug.Equal(state.Slug), func() { body.Slug = strPtr(plan.Slug) })
 	set(!plan.Protocol.Equal(state.Protocol), func() {
 		body.Protocol = ptr(adminapi.ApplicationUpdateProtocol(plan.Protocol.ValueString()))
@@ -652,8 +674,13 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	if !plan.HTTP.Equal(state.HTTP) {
 		if h := objectAs[appHTTPModel](ctx, plan.HTTP, &resp.Diagnostics); h != nil {
+			prior := objectAs[appHTTPModel](ctx, state.HTTP, &resp.Diagnostics)
+			if prior == nil {
+				prior = &appHTTPModel{CABundlePEM: types.StringNull(), TLSServerName: types.StringNull()}
+			}
 			o := alloc(&body.Http)
-			o.TlsVerify, o.CaBundlePem, o.TlsServerName = boolPtr(h.TLSVerify), strPtr(h.CABundlePEM), strPtr(h.TLSServerName)
+			o.TlsVerify = boolPtr(h.TLSVerify)
+			o.CaBundlePem, o.TlsServerName = clearString(h.CABundlePEM, prior.CABundlePEM), clearString(h.TLSServerName, prior.TLSServerName)
 			o.RequestTimeoutSeconds, o.MaxRequestBodyBytes = intPtr(h.RequestTimeoutSeconds), intPtr(h.MaxRequestBodyBytes)
 			o.IdentityHeaders, o.PreserveHost = boolPtr(h.IdentityHeaders), boolPtr(h.PreserveHost)
 			changed = true
@@ -665,6 +692,7 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	if !plan.Remote.Equal(state.Remote) || s.any() {
 		if rm := objectAs[appRemoteModel](ctx, plan.Remote, &resp.Diagnostics); rm != nil {
+			pr := priorRemote(ctx, state.Remote, &resp.Diagnostics)
 			o := alloc(&body.Remote)
 			o.Clipboard, o.FileTransfer = boolPtr(rm.Clipboard), boolPtr(rm.FileTransfer)
 			if c := objectAs[appCredentialsModel](ctx, rm.Credentials, &resp.Diagnostics); c != nil {
@@ -672,7 +700,7 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 				if !c.Mode.IsNull() && !c.Mode.IsUnknown() {
 					oc.Mode = ptr(adminapi.ApplicationUpdateRemoteCredentialsMode(c.Mode.ValueString()))
 				}
-				oc.Username = strPtr(c.Username)
+				oc.Username = clearString(c.Username, pr.username)
 				oc.Password, oc.PrivateKeyPem, oc.PrivateKeyPassphrase = s.password, s.privateKey, s.passphrase
 			}
 			if d := objectAs[appRDPModel](ctx, rm.RDP, &resp.Diagnostics); d != nil {
@@ -680,14 +708,15 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 				if !d.Security.IsNull() && !d.Security.IsUnknown() {
 					od.Security = ptr(adminapi.ApplicationUpdateRemoteRdpSecurity(d.Security.ValueString()))
 				}
-				od.Domain, od.IgnoreCertificate = strPtr(d.Domain), boolPtr(d.IgnoreCertificate)
+				od.Domain, od.IgnoreCertificate = clearString(d.Domain, pr.domain), boolPtr(d.IgnoreCertificate)
 			}
 			if rec := objectAs[appRecordingModel](ctx, rm.Recording, &resp.Diagnostics); rec != nil {
 				or := alloc(&o.Recording)
 				if !rec.Mode.IsNull() && !rec.Mode.IsUnknown() {
 					or.Mode = ptr(adminapi.ApplicationUpdateRemoteRecordingMode(rec.Mode.ValueString()))
 				}
-				or.RetentionDays = intPtr(rec.RetentionDays)
+				// Absent keeps the retention; removing it sends null.
+				or.RetentionDays = clearInt(rec.RetentionDays, pr.retentionDays)
 			}
 			changed = true
 		}

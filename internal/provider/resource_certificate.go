@@ -119,15 +119,14 @@ func (r *certificateResource) Schema(_ context.Context, _ resource.SchemaRequest
 							"`tls-alpn-01` (answered by every data plane replica on port 443).",
 					},
 					"dns_provider": schema.StringAttribute{
-						Optional:            true,
-						MarkdownDescription: "DNS provider for `dns-01`, for example `google-cloud-dns`.",
+						Optional: true,
+						MarkdownDescription: "DNS provider for `dns-01`, for example `google-cloud-dns`. Removing it clears " +
+							"it in place, as needed when `challenge` changes from `dns-01` to `tls-alpn-01`.",
 					},
 					"account_email": schema.StringAttribute{
-						Optional:      true,
-						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
-						MarkdownDescription: "Contact email of the ACME account. It cannot be cleared in place " +
-							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it " +
-							"replaces the certificate.",
+						Optional: true,
+						MarkdownDescription: "Contact email of the ACME account. Removing it clears it in place, so the " +
+							"account has no contact address.",
 					},
 				},
 			},
@@ -367,9 +366,14 @@ func (r *certificateResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	if !plan.ACME.Equal(state.ACME) {
 		if a := objectAs[certificateACMEModel](ctx, plan.ACME, &resp.Diagnostics); a != nil {
+			prior := objectAs[certificateACMEModel](ctx, state.ACME, &resp.Diagnostics)
+			if prior == nil {
+				prior = &certificateACMEModel{DNSProvider: types.StringNull(), AccountEmail: types.StringNull()}
+			}
 			o := alloc(&body.Acme)
-			o.DirectoryUrl, o.AccountEmail = strPtr(a.DirectoryURL), emailPtr(a.AccountEmail)
-			o.DnsProvider = clearable(a.DNSProvider)
+			o.DirectoryUrl = strPtr(a.DirectoryURL)
+			o.AccountEmail = clearString(a.AccountEmail, prior.AccountEmail)
+			o.DnsProvider = clearString(a.DNSProvider, prior.DNSProvider)
 			if v := strPtr(a.Challenge); v != nil {
 				o.Challenge = ptr(adminapi.CertificateUpdateAcmeChallenge(*v))
 			}

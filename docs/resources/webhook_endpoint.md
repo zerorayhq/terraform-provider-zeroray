@@ -46,13 +46,13 @@ variable "edr_hmac_secret" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `ca_bundle_pem` (String) PEM trust bundle for the outbound TLS connection. Unset uses the system trust store.
+- `ca_bundle_pem` (String) PEM trust bundle for the outbound TLS connection. Unset uses the system trust store; removing it clears it in place.
 - `default_ttl_seconds` (Number) Lifetime of a cached verdict when the response or push carries no `ttl`. Defaults to `300`.
 - `hmac_secret_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only shared secret (at least 32 characters) for the HMAC-SHA256 signatures in both directions. Required when the endpoint is created; sent again only when `hmac_secret_wo_version` changes.
 - `hmac_secret_wo_version` (Number) Change this number to send `hmac_secret_wo` again (secret rotation).
 - `inbound_auth` (String) How verdicts pushed by the external system authenticate: `hmac` (default) or `mutual_tls`, which needs `inbound_client_identity` and `inbound_client_ca_pem`.
-- `inbound_client_ca_pem` (String) PEM bundle of the CA certificates that issue the external system's client certificates; required for `mutual_tls`.
-- `inbound_client_identity` (String) Expected subject alternative name (URI or DNS) of the external system's client certificate, for `mutual_tls`.
+- `inbound_client_ca_pem` (String) PEM bundle of the CA certificates that issue the external system's client certificates; required for `mutual_tls`. Removing it clears it in place, which ZeroRay rejects while `inbound_auth` is `mutual_tls`.
+- `inbound_client_identity` (String) Expected subject alternative name (URI or DNS) of the external system's client certificate, for `mutual_tls`. Removing it clears it in place, which ZeroRay rejects while `inbound_auth` is `mutual_tls`.
 - `timeout_ms` (Number) Timeout of the outbound call in milliseconds. Defaults to `3000`.
 
 ### Read-Only

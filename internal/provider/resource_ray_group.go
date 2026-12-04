@@ -144,7 +144,7 @@ func (r *rayGroupResource) Update(ctx context.Context, req resource.UpdateReques
 		body.Name = strPtr(plan.Name)
 	}
 	if !plan.Description.Equal(state.Description) {
-		body.Description = ptr(plan.Description.ValueString())
+		body.Description = clearString(plan.Description, state.Description)
 	}
 	res, err := r.c.api.UpdateRayGroupWithApplicationMergePatchPlusJSONBodyWithResponse(ctx, id,
 		&adminapi.UpdateRayGroupParams{IfMatch: state.ETag.ValueString()}, body)

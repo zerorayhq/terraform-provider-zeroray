@@ -187,8 +187,8 @@ func (r *adminRoleMappingResource) Update(ctx context.Context, req resource.Upda
 		body.GroupId = strPtr(plan.GroupID)
 	}
 	if !plan.GroupDisplayName.Equal(state.GroupDisplayName) {
-		// "" lets the control plane take the synchronized group's name again.
-		body.GroupDisplayName = clearable(plan.GroupDisplayName)
+		// null lets the control plane take the synchronized group's name again.
+		body.GroupDisplayName = clearString(plan.GroupDisplayName, state.GroupDisplayName)
 	}
 	if !plan.Role.Equal(state.Role) {
 		body.Role = ptr(adminapi.AdminRoleMappingUpdateRole(plan.Role.ValueString()))

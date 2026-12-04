@@ -1457,30 +1457,6 @@ func (e SiemDestinationCreateTransport) Valid() bool {
 	}
 }
 
-// Defines values for SiemDestinationUpdateClasses.
-const (
-	SiemDestinationUpdateClassesAccess SiemDestinationUpdateClasses = "access"
-	SiemDestinationUpdateClassesAdmin  SiemDestinationUpdateClasses = "admin"
-	SiemDestinationUpdateClassesAuth   SiemDestinationUpdateClasses = "auth"
-	SiemDestinationUpdateClassesSystem SiemDestinationUpdateClasses = "system"
-)
-
-// Valid indicates whether the value is a known member of the SiemDestinationUpdateClasses enum.
-func (e SiemDestinationUpdateClasses) Valid() bool {
-	switch e {
-	case SiemDestinationUpdateClassesAccess:
-		return true
-	case SiemDestinationUpdateClassesAdmin:
-		return true
-	case SiemDestinationUpdateClassesAuth:
-		return true
-	case SiemDestinationUpdateClassesSystem:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for SiemDestinationUpdateFormat.
 const (
 	SiemDestinationUpdateFormatCef SiemDestinationUpdateFormat = "cef"
@@ -2378,7 +2354,8 @@ type AdminRoleMappingList struct {
 
 // AdminRoleMappingUpdate JSON merge patch (RFC 7396) for an AdminRoleMapping. Omitted properties keep their value; write-only secrets are replaced only when present.
 type AdminRoleMappingUpdate struct {
-	GroupDisplayName *string `json:"group_display_name,omitempty"`
+	// GroupDisplayName Absent keeps the name; `null` or an empty string clears it, and it is filled again from the group's name when the group is known.
+	GroupDisplayName nullable.Nullable[string] `json:"group_display_name,omitempty"`
 
 	// GroupId External group ID at the provider.
 	GroupId *string `json:"group_id,omitempty"`
@@ -2663,22 +2640,25 @@ type ApplicationRemoteSshHostKeySource string
 
 // ApplicationUpdate JSON merge patch (RFC 7396) for an Application. Omitted properties keep their value; write-only secrets are replaced only when present.
 type ApplicationUpdate struct {
-	Description *string `json:"description,omitempty"`
-	Enabled     *bool   `json:"enabled,omitempty"`
+	// Description Absent keeps the value; `null` clears it.
+	Description nullable.Nullable[string] `json:"description,omitempty"`
+	Enabled     *bool                     `json:"enabled,omitempty"`
 
 	// Http Options for protocols http and https; rejected for other protocols.
 	Http *struct {
-		// CaBundlePem Per-application trust bundle that replaces the settings upstream bundle for this application; the private ACME root is always included (FR-CRT-03). Absent means the settings upstream bundle.
-		CaBundlePem *string `json:"ca_bundle_pem,omitempty"`
+		// CaBundlePem Per-application trust bundle that replaces the settings upstream bundle for this application; the private ACME root is always included (FR-CRT-03). Absent means the settings upstream bundle. `null` clears it, so the settings upstream bundle applies again.
+		CaBundlePem nullable.Nullable[string] `json:"ca_bundle_pem,omitempty"`
 
 		// IdentityHeaders Inject `X-Zeroray-User` and `X-Zeroray-Groups` toward the target.
 		IdentityHeaders     *bool `json:"identity_headers,omitempty"`
 		MaxRequestBodyBytes *int  `json:"max_request_body_bytes,omitempty"`
 
 		// PreserveHost Send the public hostname as Host instead of the target host.
-		PreserveHost          *bool   `json:"preserve_host,omitempty"`
-		RequestTimeoutSeconds *int    `json:"request_timeout_seconds,omitempty"`
-		TlsServerName         *string `json:"tls_server_name,omitempty"`
+		PreserveHost          *bool `json:"preserve_host,omitempty"`
+		RequestTimeoutSeconds *int  `json:"request_timeout_seconds,omitempty"`
+
+		// TlsServerName Name sent as SNI and verified in the upstream certificate instead of the target host. `null` clears it, so the target host is used again.
+		TlsServerName nullable.Nullable[string] `json:"tls_server_name,omitempty"`
 
 		// TlsVerify Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry.
 		TlsVerify *bool `json:"tls_verify,omitempty"`
@@ -2703,7 +2683,9 @@ type ApplicationUpdate struct {
 
 			// PrivateKeyPem SSH private key.
 			PrivateKeyPem *string `json:"private_key_pem,omitempty"`
-			Username      *string `json:"username,omitempty"`
+
+			// Username Absent keeps the value; `null` clears it.
+			Username nullable.Nullable[string] `json:"username,omitempty"`
 		} `json:"credentials,omitempty"`
 
 		// FileTransfer FR-ACC-05.
@@ -2711,7 +2693,8 @@ type ApplicationUpdate struct {
 
 		// Rdp RDP-specific options.
 		Rdp *struct {
-			Domain            *string                             `json:"domain,omitempty"`
+			// Domain Absent keeps the value; `null` clears it.
+			Domain            nullable.Nullable[string]           `json:"domain,omitempty"`
 			IgnoreCertificate *bool                               `json:"ignore_certificate,omitempty"`
 			Security          *ApplicationUpdateRemoteRdpSecurity `json:"security,omitempty"`
 		} `json:"rdp,omitempty"`
@@ -2721,8 +2704,8 @@ type ApplicationUpdate struct {
 			// Mode FR-REC-01. `required`: the session does not start, or ends, when recording fails.
 			Mode *ApplicationUpdateRemoteRecordingMode `json:"mode,omitempty"`
 
-			// RetentionDays Retention for this application's recordings; null uses the settings default (90 days, FR-REC-03).
-			RetentionDays *int `json:"retention_days"`
+			// RetentionDays Retention for this application's recordings; null uses the settings default (90 days, FR-REC-03). Absent keeps the value; `null` clears it.
+			RetentionDays nullable.Nullable[int] `json:"retention_days,omitempty"`
 		} `json:"recording,omitempty"`
 
 		// SshHostKey SSH only. Absent leaves the pinned key alone. `null` clears it, so the next connection pins the key it learns (trust on first use, section 5.6). An object replaces it with `public_key` (`source` becomes `admin`). Both are audited as `admin.update` with the old and new fingerprints. A change of the target host or port, or of the protocol away from `ssh`, clears the pinned key unless the same request sets one (ADR-0050). Rejected for other protocols. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
@@ -2884,14 +2867,15 @@ type CertificateList struct {
 type CertificateUpdate struct {
 	// Acme Required for source acme.
 	Acme *struct {
-		AccountEmail *openapi_types.Email `json:"account_email,omitempty"`
+		// AccountEmail Absent keeps the value; `null` clears it, so the ACME account has no contact address.
+		AccountEmail nullable.Nullable[string] `json:"account_email,omitempty"`
 
 		// Challenge ACME challenge type. `dns-01` is answered by the control plane through the DNS provider, `tls-alpn-01` by every data plane replica on port 443 (ADR-0053). `http-01` is not offered (no inbound port 80, section 4.1) and is rejected with 422 `challenge_not_available`; so is `tls-alpn-01` while not every connected data plane replica supports it.
 		Challenge    *CertificateUpdateAcmeChallenge `json:"challenge,omitempty"`
 		DirectoryUrl *string                         `json:"directory_url,omitempty"`
 
-		// DnsProvider DNS-01 provider name, for example `google-cloud-dns` (section 5.14).
-		DnsProvider *string `json:"dns_provider,omitempty"`
+		// DnsProvider DNS-01 provider name, for example `google-cloud-dns` (section 5.14). `null` clears it, as needed when the challenge changes from dns-01 to http-01 or tls-alpn-01.
+		DnsProvider nullable.Nullable[string] `json:"dns_provider,omitempty"`
 	} `json:"acme,omitempty"`
 
 	// CertificatePem Leaf and chain. Written for source upload, returned for all sources.
@@ -3282,6 +3266,12 @@ type IdentityProvider struct {
 // IdentityProviderType Provider type (section 5.2). Immutable.
 type IdentityProviderType string
 
+// IdentityProviderAdminClientUpdate The admin client of an identity provider as set by an update (`IdentityProviderUpdate.admin_client`, ADR-0075).
+type IdentityProviderAdminClientUpdate struct {
+	ClientId     *string `json:"client_id,omitempty"`
+	ClientSecret *string `json:"client_secret,omitempty"`
+}
+
 // IdentityProviderCreate Request body for creating an IdentityProvider.
 type IdentityProviderCreate struct {
 	// AdminClient Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login.
@@ -3342,11 +3332,8 @@ type IdentityProviderList struct {
 
 // IdentityProviderUpdate JSON merge patch (RFC 7396) for an IdentityProvider. Omitted properties keep their value; write-only secrets are replaced only when present.
 type IdentityProviderUpdate struct {
-	// AdminClient Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login.
-	AdminClient *struct {
-		ClientId     *string `json:"client_id,omitempty"`
-		ClientSecret *string `json:"client_secret,omitempty"`
-	} `json:"admin_client,omitempty"`
+	// AdminClient Separate OIDC client for admin login through this provider (section 5.2). Omit to disallow admin login. `null` removes the admin client and its stored secret, so admin login through this provider is no longer possible; admin role mappings and the approver identity provider setting that name the provider stay and match no login until an admin client is set again. Removing the admin client or changing its `client_id` ends the active admin sessions established through it at once (audited as terminations).
+	AdminClient nullable.Nullable[IdentityProviderAdminClientUpdate] `json:"admin_client,omitempty"`
 
 	// Claims Claim mapping.
 	Claims *struct {
@@ -3365,11 +3352,11 @@ type IdentityProviderUpdate struct {
 	// DisplayName Label on the login page.
 	DisplayName *string `json:"display_name,omitempty"`
 
-	// EmailDomains Email domains routed to this provider by home realm discovery (FR-IDN-02).
-	EmailDomains *[]string `json:"email_domains,omitempty"`
-	Enabled      *bool     `json:"enabled,omitempty"`
+	// EmailDomains Email domains routed to this provider by home realm discovery (FR-IDN-02). `null` clears the list, like an empty list.
+	EmailDomains nullable.Nullable[[]string] `json:"email_domains,omitempty"`
+	Enabled      *bool                       `json:"enabled,omitempty"`
 
-	// Entra Entra ID settings; required when type is entra, rejected otherwise.
+	// Entra Entra ID settings; required when type is entra, rejected otherwise. It cannot be cleared, because the type cannot change; `null` fails with 422 (for an entra provider it is required, and another provider never has it).
 	Entra *struct {
 		// ResolveGroupOverage Resolve groups through Microsoft Graph `transitiveMemberOf` on overage.
 		ResolveGroupOverage *bool               `json:"resolve_group_overage,omitempty"`
@@ -3379,9 +3366,9 @@ type IdentityProviderUpdate struct {
 	// Issuer OIDC issuer URL used for discovery.
 	Issuer *string `json:"issuer,omitempty"`
 
-	// PersonIdClaim Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it.
-	PersonIdClaim *string   `json:"person_id_claim,omitempty"`
-	Scopes        *[]string `json:"scopes,omitempty"`
+	// PersonIdClaim Claim whose value identifies the same person in the ID tokens of the portal client and of `admin_client` (priority L, ADR-0069). The control plane stores it with the user and refuses an access request decision by the requester under another login. Rejected when type is entra, which always uses the pair `tid` and `oid` (stable across app registrations, unlike the pairwise `sub`); an entra provider must request the `profile` scope so that the ID token carries `oid`, otherwise saving fails with 422. For keycloak the default is `sub`, which is right only while neither client uses a pairwise subject mapper; with pairwise subjects set a claim both clients emit, for example a user attribute mapper for the Keycloak user ID. A login whose ID token lacks the claim still succeeds; that user can neither request nor decide access requests until a login or claim refresh carries it. `null` clears it, so a keycloak provider uses the default `sub` again.
+	PersonIdClaim nullable.Nullable[string] `json:"person_id_claim,omitempty"`
+	Scopes        *[]string                 `json:"scopes,omitempty"`
 }
 
 // Issue An open or resolved issue raised by the control plane. Issues resolve automatically when the condition clears.
@@ -3503,7 +3490,8 @@ type PolicyList struct {
 
 // PolicyUpdate JSON merge patch (RFC 7396) for a Policy. Omitted properties keep their value; write-only secrets are replaced only when present.
 type PolicyUpdate struct {
-	Description *string `json:"description,omitempty"`
+	// Description Absent keeps the value; `null` clears it.
+	Description nullable.Nullable[string] `json:"description,omitempty"`
 
 	// Document IF-9 policy document (section 7.2). The authoritative schema is `../schema/policy.json` (`zeroray.policy/v1`); it is not referenced here because the code generators cannot resolve JSON Schema `$defs` (ADR-0007), and a contract test checks that every valid example of it also validates here. Saving validates the document against it and rejects reference cycles and depth above 8.
 	Document *PolicyDocument `json:"document,omitempty"`
@@ -3652,8 +3640,9 @@ type RayGroupList struct {
 
 // RayGroupUpdate JSON merge patch (RFC 7396) for a RayGroup. Omitted properties keep their value; write-only secrets are replaced only when present.
 type RayGroupUpdate struct {
-	Description *string `json:"description,omitempty"`
-	Name        *string `json:"name,omitempty"`
+	// Description Absent keeps the value; `null` clears it.
+	Description nullable.Nullable[string] `json:"description,omitempty"`
+	Name        *string                   `json:"name,omitempty"`
 }
 
 // RayList One page of Ray resources.
@@ -3666,8 +3655,9 @@ type RayList struct {
 
 // RayUpdate JSON merge patch (RFC 7396) for a Ray. Omitted properties keep their value; write-only secrets are replaced only when present.
 type RayUpdate struct {
-	Description *string `json:"description,omitempty"`
-	Name        *string `json:"name,omitempty"`
+	// Description Absent keeps the value; `null` clears it.
+	Description nullable.Nullable[string] `json:"description,omitempty"`
+	Name        *string                   `json:"name,omitempty"`
 }
 
 // Recording Index entry of a session recording (IF-10, FR-REC-03).
@@ -3872,8 +3862,8 @@ type SettingsUpdate struct {
 		IdleTimeoutSeconds      *int `json:"idle_timeout_seconds,omitempty"`
 	} `json:"session,omitempty"`
 	UpstreamTrust *struct {
-		// CaBundlePem Default trust bundle for HTTPS targets; the private ACME root is always included (FR-CRT-03).
-		CaBundlePem *string `json:"ca_bundle_pem,omitempty"`
+		// CaBundlePem Default trust bundle for HTTPS targets; the private ACME root is always included (FR-CRT-03). `null` or an empty string clears it.
+		CaBundlePem nullable.Nullable[string] `json:"ca_bundle_pem,omitempty"`
 	} `json:"upstream_trust,omitempty"`
 }
 
@@ -3961,11 +3951,20 @@ type SiemDestinationList struct {
 	NextCursor *string `json:"next_cursor"`
 }
 
+// SiemDestinationTlsUpdate The trust settings of a SIEM destination as set by an update (`SiemDestinationUpdate.tls`, ADR-0075).
+type SiemDestinationTlsUpdate struct {
+	// CaBundlePem Absent keeps the value; `null` or an empty string clears it, so the system trust store applies.
+	CaBundlePem nullable.Nullable[string] `json:"ca_bundle_pem,omitempty"`
+
+	// ServerName Absent keeps the value; `null` or an empty string clears it, so `host` is verified.
+	ServerName nullable.Nullable[string] `json:"server_name,omitempty"`
+}
+
 // SiemDestinationUpdate JSON merge patch (RFC 7396) for a SiemDestination. Omitted properties keep their value; write-only secrets are replaced only when present.
 type SiemDestinationUpdate struct {
-	// Classes Event classes to export; empty or absent means all.
-	Classes *[]SiemDestinationUpdateClasses `json:"classes,omitempty"`
-	Enabled *bool                           `json:"enabled,omitempty"`
+	// Classes Event classes to export; empty or absent means all. `null` clears the list, so all classes are exported.
+	Classes nullable.Nullable[[]string] `json:"classes,omitempty"`
+	Enabled *bool                       `json:"enabled,omitempty"`
 
 	// Format ArcSight CEF or structured key-value (FR-AUD-04).
 	Format *SiemDestinationUpdateFormat `json:"format,omitempty"`
@@ -3973,18 +3972,12 @@ type SiemDestinationUpdate struct {
 	Name   *string                      `json:"name,omitempty"`
 	Port   *int                         `json:"port,omitempty"`
 
-	// Tls Trust settings for tcp_tls.
-	Tls *struct {
-		CaBundlePem *string `json:"ca_bundle_pem,omitempty"`
-		ServerName  *string `json:"server_name,omitempty"`
-	} `json:"tls,omitempty"`
+	// Tls Trust settings for tcp_tls. `null` clears both settings, like an empty object.
+	Tls nullable.Nullable[SiemDestinationTlsUpdate] `json:"tls,omitempty"`
 
 	// Transport RFC 5424 syslog over TLS; UDP is optional and unencrypted.
 	Transport *SiemDestinationUpdateTransport `json:"transport,omitempty"`
 }
-
-// SiemDestinationUpdateClasses defines model for SiemDestinationUpdate.Classes.
-type SiemDestinationUpdateClasses string
 
 // SiemDestinationUpdateFormat ArcSight CEF or structured key-value (FR-AUD-04).
 type SiemDestinationUpdateFormat string
@@ -4146,8 +4139,8 @@ type WebhookEndpointList struct {
 
 // WebhookEndpointUpdate JSON merge patch (RFC 7396) for a WebhookEndpoint. Omitted properties keep their value; write-only secrets are replaced only when present.
 type WebhookEndpointUpdate struct {
-	// CaBundlePem Trust bundle for the outbound TLS connection.
-	CaBundlePem *string `json:"ca_bundle_pem,omitempty"`
+	// CaBundlePem Trust bundle for the outbound TLS connection. `null` or an empty string clears it.
+	CaBundlePem nullable.Nullable[string] `json:"ca_bundle_pem,omitempty"`
 
 	// DefaultTtlSeconds Verdict cache lifetime when a response or push carries no ttl.
 	DefaultTtlSeconds *int `json:"default_ttl_seconds,omitempty"`
@@ -4158,13 +4151,13 @@ type WebhookEndpointUpdate struct {
 	// InboundAuth How pushed verdicts for this endpoint authenticate.
 	InboundAuth *WebhookEndpointUpdateInboundAuth `json:"inbound_auth,omitempty"`
 
-	// InboundClientCaPem PEM bundle of the CA certificates that issue the external system's client certificates; required when inbound_auth is mutual_tls (ADR-0041), which the control plane checks when the endpoint is saved.
-	InboundClientCaPem *string `json:"inbound_client_ca_pem,omitempty"`
+	// InboundClientCaPem PEM bundle of the CA certificates that issue the external system's client certificates; required when inbound_auth is mutual_tls (ADR-0041), which the control plane checks when the endpoint is saved. `null` or an empty string clears it; rejected with 422 while `inbound_auth` is `mutual_tls`.
+	InboundClientCaPem nullable.Nullable[string] `json:"inbound_client_ca_pem,omitempty"`
 
-	// InboundClientIdentity Expected client certificate subject alternative name (URI or DNS) when inbound_auth is mutual_tls.
-	InboundClientIdentity *string `json:"inbound_client_identity,omitempty"`
-	Name                  *string `json:"name,omitempty"`
-	TimeoutMs             *int    `json:"timeout_ms,omitempty"`
+	// InboundClientIdentity Expected client certificate subject alternative name (URI or DNS) when inbound_auth is mutual_tls. `null` or an empty string clears it; rejected with 422 while `inbound_auth` is `mutual_tls`.
+	InboundClientIdentity nullable.Nullable[string] `json:"inbound_client_identity,omitempty"`
+	Name                  *string                   `json:"name,omitempty"`
+	TimeoutMs             *int                      `json:"timeout_ms,omitempty"`
 
 	// Url HTTPS URL that receives the outbound call (webhook.yaml).
 	Url *string `json:"url,omitempty"`

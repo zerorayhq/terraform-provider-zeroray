@@ -87,8 +87,9 @@ func (r *webhookEndpointResource) Schema(_ context.Context, _ resource.SchemaReq
 				MarkdownDescription: "Whether ZeroRay holds an HMAC secret.",
 			},
 			"ca_bundle_pem": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "PEM trust bundle for the outbound TLS connection. Unset uses the system trust store.",
+				Optional: true,
+				MarkdownDescription: "PEM trust bundle for the outbound TLS connection. Unset uses the system trust store; " +
+					"removing it clears it in place.",
 			},
 			"timeout_ms": schema.Int64Attribute{
 				Optional: true, Computed: true, Default: int64default.StaticInt64(3000),
@@ -110,12 +111,14 @@ func (r *webhookEndpointResource) Schema(_ context.Context, _ resource.SchemaReq
 			"inbound_client_identity": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "Expected subject alternative name (URI or DNS) of the external system's client " +
-					"certificate, for `mutual_tls`.",
+					"certificate, for `mutual_tls`. Removing it clears it in place, which ZeroRay rejects while " +
+					"`inbound_auth` is `mutual_tls`.",
 			},
 			"inbound_client_ca_pem": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "PEM bundle of the CA certificates that issue the external system's client " +
-					"certificates; required for `mutual_tls`.",
+					"certificates; required for `mutual_tls`. Removing it clears it in place, which ZeroRay rejects " +
+					"while `inbound_auth` is `mutual_tls`.",
 			},
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
@@ -211,16 +214,6 @@ func (r *webhookEndpointResource) Read(ctx context.Context, req resource.ReadReq
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// clearable returns the value to send for an optional string attribute
-// that changed: its new value, or "" when it was removed. The control
-// plane stores "" as "not set".
-func clearable(v types.String) *string {
-	if v.IsNull() {
-		return ptr("")
-	}
-	return strPtr(v)
-}
-
 func (r *webhookEndpointResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state, cfg webhookEndpointModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -250,7 +243,7 @@ func (r *webhookEndpointResource) Update(ctx context.Context, req resource.Updat
 		body.HmacSecret, changed = strPtr(cfg.HMACSecretWO), true
 	}
 	if !plan.CABundlePEM.Equal(state.CABundlePEM) {
-		body.CaBundlePem, changed = clearable(plan.CABundlePEM), true
+		body.CaBundlePem, changed = clearString(plan.CABundlePEM, state.CABundlePEM), true
 	}
 	if !plan.TimeoutMS.Equal(state.TimeoutMS) {
 		body.TimeoutMs, changed = intPtr(plan.TimeoutMS), true
@@ -262,10 +255,10 @@ func (r *webhookEndpointResource) Update(ctx context.Context, req resource.Updat
 		body.InboundAuth, changed = ptr(adminapi.WebhookEndpointUpdateInboundAuth(plan.InboundAuth.ValueString())), true
 	}
 	if !plan.InboundClientIdentity.Equal(state.InboundClientIdentity) {
-		body.InboundClientIdentity, changed = clearable(plan.InboundClientIdentity), true
+		body.InboundClientIdentity, changed = clearString(plan.InboundClientIdentity, state.InboundClientIdentity), true
 	}
 	if !plan.InboundClientCAPEM.Equal(state.InboundClientCAPEM) {
-		body.InboundClientCaPem, changed = clearable(plan.InboundClientCAPEM), true
+		body.InboundClientCaPem, changed = clearString(plan.InboundClientCAPEM, state.InboundClientCAPEM), true
 	}
 	var e *adminapi.WebhookEndpoint
 	if changed {

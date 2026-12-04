@@ -233,24 +233,26 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 	var fields adminapi.PolicyUpdate
+	changed := false
 	if !plan.Name.Equal(state.Name) {
-		fields.Name = strPtr(plan.Name)
+		fields.Name, changed = strPtr(plan.Name), true
 	}
 	if !plan.Description.Equal(state.Description) {
-		fields.Description = ptr(plan.Description.ValueString())
+		changed = true
+		fields.Description = clearString(plan.Description, state.Description)
 	}
 	if !plan.Enabled.Equal(state.Enabled) {
-		fields.Enabled = boolPtr(plan.Enabled)
+		fields.Enabled, changed = boolPtr(plan.Enabled), true
 	}
 	var doc *string
 	if !jsonEqual(plan.Document.ValueString(), state.Document.ValueString()) {
-		doc = ptr(plan.Document.ValueString())
+		doc, changed = ptr(plan.Document.ValueString()), true
 	}
 	var (
 		p   *adminapi.Policy
 		raw []byte
 	)
-	if fields == (adminapi.PolicyUpdate{}) && doc == nil {
+	if !changed {
 		// Only the formatting of the document changed: nothing to send.
 		res, err := r.c.api.GetPolicyWithResponse(ctx, id)
 		if err = check("read policy", err, res, http.StatusOK); err != nil {

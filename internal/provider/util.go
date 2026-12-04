@@ -17,10 +17,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/oapi-codegen/nullable"
 
 	"github.com/zerorayhq/terraform-provider-zeroray/internal/adminapi"
 )
@@ -81,7 +83,7 @@ func stringValue(p *string) types.String {
 }
 
 // optionalString maps an absent or empty API string to null, for optional
-// attributes whose removal from the configuration sends "".
+// attributes that the control plane may report as "" when they are not set.
 func optionalString(p *string) types.String {
 	if p == nil || *p == "" {
 		return types.StringNull()
@@ -107,9 +109,9 @@ func timeValue(t *time.Time) types.String {
 	if t == nil {
 		return types.StringNull()
 	}
-	// The API answers writes with nanoseconds and reads with the
-	// microseconds PostgreSQL stores; state keeps microseconds.
-	return types.StringValue(t.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano))
+	// Write responses carry the timestamps a following read returns
+	// (ADR-0075 of zerorayhq/zeroray), so they are kept as returned.
+	return types.StringValue(t.UTC().Format(time.RFC3339Nano))
 }
 
 func idValue(id *adminapi.ResourceId) types.String {
@@ -183,38 +185,102 @@ func requireWriteOnly(diags *diag.Diagnostics, versionAttr, secretAttr, label st
 	return false
 }
 
-// requiresReplaceIfRemoved forces a new resource when a string attribute is
-// removed from the configuration. The Admin API's merge patch keeps an
-// omitted field, so a value can be changed but not cleared in place.
-func requiresReplaceIfRemoved() planmodifier.String {
-	return removedReplace{}
+// Clearing optional values (RFC 7396 merge patch, ADR-0075 of
+// zerorayhq/zeroray): an absent member keeps the stored value and null
+// clears it. The clear* helpers return the member to send for an optional
+// attribute whose value the Admin API can clear: the planned value when it
+// differs from the prior one, null when the attribute was removed (set
+// before, null now), and nothing (absent) when it did not change or is
+// unknown. Members with a server default, required members and objects the
+// resource always has reject null with 422; never use these helpers for
+// them.
+
+func clearValue[V attr.Value, T any](plan, prior V, get func(V) T) nullable.Nullable[T] {
+	var n nullable.Nullable[T]
+	switch {
+	case plan.IsUnknown() || plan.Equal(prior):
+	case plan.IsNull():
+		n.SetNull()
+	default:
+		n.Set(get(plan))
+	}
+	return n
 }
 
-type removedReplace struct{}
-
-func (removedReplace) Description(context.Context) string {
-	return "Removing the value replaces the resource, because the Admin API cannot clear it."
+func clearString(plan, prior types.String) nullable.Nullable[string] {
+	return clearValue(plan, prior, types.String.ValueString)
 }
 
-func (r removedReplace) MarkdownDescription(ctx context.Context) string { return r.Description(ctx) }
+func clearInt(plan, prior types.Int64) nullable.Nullable[int] {
+	return clearValue(plan, prior, func(v types.Int64) int { return int(v.ValueInt64()) })
+}
 
-func (removedReplace) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+func clearStrings[V interface {
+	attr.Value
+	ElementsAs(context.Context, any, bool) diag.Diagnostics
+}](ctx context.Context, plan, prior V, diags *diag.Diagnostics) nullable.Nullable[[]string] {
+	return clearValue(plan, prior, func(v V) []string {
+		out := []string{}
+		diags.Append(v.ElementsAs(ctx, &out, false)...)
+		return out
+	})
+}
+
+// unknownOnUpdate marks the attributes that every write changes (etag,
+// updated_at) unknown when the plan updates the resource. The framework
+// does this itself only when the configuration differs from the state
+// before the attribute plan modifiers run; a modifier that plans a cleared
+// value or a default (nullStringIfParentSet, personIDClaimDefault) changes
+// the plan after that check. Call it from ModifyPlan.
+func unknownOnUpdate(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
 		return
 	}
-	if req.StateValue.IsNull() || !req.ConfigValue.IsNull() {
-		return
+	for _, a := range []string{"etag", "updated_at"} {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(a), types.StringUnknown())...)
 	}
-	// A nested attribute counts as removed only while its object is
-	// configured: an omitted object keeps ZeroRay's values.
-	if parent := req.Path.ParentPath(); len(parent.Steps()) > 0 {
-		var pv attr.Value
-		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, parent, &pv)...)
-		if pv == nil || pv.IsNull() {
-			return
-		}
+}
+
+// Plan modifiers of optional attributes nested in an optional and computed
+// object that keeps ZeroRay's values while it is not configured: while the
+// object is configured, an attribute absent from it is planned as null, so
+// removing it clears the value in place. While the object is not
+// configured the prior value is kept.
+
+type stringNullIfParentSet struct{}
+
+func nullStringIfParentSet() planmodifier.String { return stringNullIfParentSet{} }
+
+func (stringNullIfParentSet) Description(context.Context) string {
+	return "Null, which clears the value, when the enclosing object is configured without it."
+}
+
+func (m stringNullIfParentSet) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (stringNullIfParentSet) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if nestedDefaultApplies(ctx, req.Path, req.ConfigValue, req.Config, &resp.Diagnostics) {
+		resp.PlanValue = types.StringNull()
 	}
-	resp.RequiresReplace = true
+}
+
+type int64NullIfParentSet struct{}
+
+func nullInt64IfParentSet() planmodifier.Int64 { return int64NullIfParentSet{} }
+
+func (int64NullIfParentSet) Description(context.Context) string {
+	return "Null, which clears the value, when the enclosing object is configured without it."
+}
+
+func (m int64NullIfParentSet) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (int64NullIfParentSet) PlanModifyInt64(ctx context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
+	if nestedDefaultApplies(ctx, req.Path, req.ConfigValue, req.Config, &resp.Diagnostics) {
+		resp.PlanValue = types.Int64Null()
+	}
 }
 
 // Defaults of attributes nested in an optional and computed object that

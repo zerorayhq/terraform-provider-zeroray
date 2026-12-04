@@ -5,7 +5,7 @@ subcategory: ""
 description: |-
   A published application: an HTTP(S) application at <slug>.<base domain> or a remote access application (RDP, VNC, SSH, telnet) opened from the portal. Rays of ray_group_id dial the target. An application without a policy is unreachable; assign one with zeroray_application_policy. Needs an API token with the System Administrator role.
   Target credentials are write-only (credentials_*_wo): they are sent to ZeroRay when created and whenever credentials_wo_version changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later.
-  The http and remote blocks are optional: when a block is omitted, ZeroRay's values are kept and shown, not managed.
+  The http and remote blocks are optional: when a block is omitted, ZeroRay's values are kept and shown, not managed. Within a configured block (and its nested credentials, rdp and recording blocks), an attribute with a default returns to it when removed, and an optional value without one is cleared in place.
 ---
 
 # zeroray_application (Resource)
@@ -14,7 +14,7 @@ A published application: an HTTP(S) application at `<slug>.<base domain>` or a r
 
 Target credentials are write-only (`credentials_*_wo`): they are sent to ZeroRay when created and whenever `credentials_wo_version` changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later.
 
-The `http` and `remote` blocks are optional: when a block is omitted, ZeroRay's values are kept and shown, not managed.
+The `http` and `remote` blocks are optional: when a block is omitted, ZeroRay's values are kept and shown, not managed. Within a configured block (and its nested `credentials`, `rdp` and `recording` blocks), an attribute with a default returns to it when removed, and an optional value without one is cleared in place.
 
 ## Example Usage
 
@@ -113,12 +113,12 @@ Required:
 
 Optional:
 
-- `ca_bundle_pem` (String) Trust bundle for the target that replaces the settings' upstream bundle. It cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.
+- `ca_bundle_pem` (String) Trust bundle for the target that replaces the settings' upstream bundle. Removing it from a configured `http` block clears it in place, so the settings' upstream bundle applies again.
 - `identity_headers` (Boolean) Send `X-Zeroray-User` and `X-Zeroray-Groups` to the target. Defaults to `false`.
 - `max_request_body_bytes` (Number) Largest request body accepted. Defaults to 104857600 (100 MiB).
 - `preserve_host` (Boolean) Send the public host name as `Host` instead of the target host. Defaults to `false`.
 - `request_timeout_seconds` (Number) Request timeout toward the target. Defaults to 60.
-- `tls_server_name` (String) Server name sent in TLS to the target. It cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.
+- `tls_server_name` (String) Server name sent in TLS to the target and verified in its certificate. Removing it from a configured `http` block clears it in place, so the target host is used again.
 - `tls_verify` (Boolean) Verify the target's certificate for protocol `https` (FR-ACC-07). Defaults to `true`.
 
 
@@ -139,7 +139,7 @@ Optional:
 Optional:
 
 - `mode` (String) `prompt` (default) asks the user; `stored` uses the stored credentials.
-- `username` (String) Stored user name. Kept when unset; it cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).
+- `username` (String) Stored user name. Removing it from a configured `credentials` block clears it in place.
 
 Read-Only:
 
@@ -152,7 +152,7 @@ Read-Only:
 
 Optional:
 
-- `domain` (String) Windows domain. Kept when unset; it cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).
+- `domain` (String) Windows domain. Removing it from a configured `rdp` block clears it in place.
 - `ignore_certificate` (Boolean) Ignore the RDP server's certificate. Defaults to `false`.
 - `security` (String) RDP security mode. Defaults to `nla`.
 
@@ -163,7 +163,7 @@ Optional:
 Optional:
 
 - `mode` (String) `off` (default), `on`, or `required` (the session does not start, or ends, when recording fails).
-- `retention_days` (Number) Retention of this application's recordings; null uses the settings default. Kept when unset; it cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)).
+- `retention_days` (Number) Retention of this application's recordings in days; null uses the settings default. Removing it from a configured `recording` block clears it in place.
 
 ## Import
 

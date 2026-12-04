@@ -57,7 +57,7 @@ resource "zeroray_ray_group" "dc" {
 				),
 			},
 			{
-				// Removing the description sends "" (the merge patch cannot send null).
+				// Removing the description sends null, which clears it (ADR-0075).
 				Config: cfg("datacenter-b", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("zeroray_ray_group.dc", "name", "datacenter-b"),

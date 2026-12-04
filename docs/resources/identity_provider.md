@@ -4,14 +4,17 @@ page_title: "zeroray_identity_provider Resource - ZeroRay"
 subcategory: ""
 description: |-
   An OIDC identity provider (Keycloak or Entra ID) through which users log in to the portal and, with an admin client, administrators log in to the admin UI. Needs an API token with the System Administrator role.
-  Client secrets are write-only (*_secret_wo): they are sent when the provider is created and whenever the matching *_wo_version changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later. Attributes marked as kept when unset are not managed while they are absent from the configuration.
+  Client secrets are write-only (*_secret_wo): they are sent when the provider is created and whenever the matching *_wo_version changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later. Attributes marked as kept when unset are not managed while they are absent from the configuration; other optional attributes are cleared in place when removed.
+  ~> Removing or replacing the admin client ends admin sessions. Removing admin_client_id, or changing it to another client ID, removes the stored admin client secret and ends every active admin session established through this identity provider at once (each end is audited as a termination), including the session of an administrator who applies the change through it. Admin role mappings and the approver identity provider setting that name the provider stay, but match no login until an admin client is set again; while policy_access_approver_idp_id of zeroray_settings is unset, removing an admin client can change which provider approvers log in through. Rotating only the admin client secret (admin_client_secret_wo_version) keeps the sessions.
 ---
 
 # zeroray_identity_provider (Resource)
 
 An OIDC identity provider (Keycloak or Entra ID) through which users log in to the portal and, with an admin client, administrators log in to the admin UI. Needs an API token with the System Administrator role.
 
-Client secrets are write-only (`*_secret_wo`): they are sent when the provider is created and whenever the matching `*_wo_version` changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later. Attributes marked as kept when unset are not managed while they are absent from the configuration.
+Client secrets are write-only (`*_secret_wo`): they are sent when the provider is created and whenever the matching `*_wo_version` changes, and are never stored in plan or state. They need OpenTofu or Terraform 1.11 or later. Attributes marked as kept when unset are not managed while they are absent from the configuration; other optional attributes are cleared in place when removed.
+
+~> **Removing or replacing the admin client ends admin sessions.** Removing `admin_client_id`, or changing it to another client ID, removes the stored admin client secret and ends every active admin session established through this identity provider at once (each end is audited as a termination), including the session of an administrator who applies the change through it. Admin role mappings and the approver identity provider setting that name the provider stay, but match no login until an admin client is set again; while `policy_access_approver_idp_id` of `zeroray_settings` is unset, removing an admin client can change which provider approvers log in through. Rotating only the admin client secret (`admin_client_secret_wo_version`) keeps the sessions.
 
 ## Example Usage
 
@@ -58,16 +61,16 @@ variable "admin_client_secret" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `admin_client_id` (String) OIDC client ID of the separate admin client. Unset disallows admin login through this provider. The admin client cannot be removed in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the identity provider.
+- `admin_client_id` (String) OIDC client ID of the separate admin client. Unset disallows admin login through this provider. Removing it removes the admin client and its stored secret in place. Removing or changing it ends the admin sessions established through this provider (see the warning above).
 - `admin_client_secret_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only secret of the admin client. Required with `admin_client_id` on create; sent again only when `admin_client_secret_wo_version` changes or the admin client ID changes.
 - `admin_client_secret_wo_version` (Number) Change this number to send `admin_client_secret_wo` again.
 - `claims` (Attributes) Claim mapping. Kept when unset. (see [below for nested schema](#nestedatt--claims))
 - `client_secret_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only OIDC client secret. Required when the identity provider is created; sent again only when `client_secret_wo_version` changes.
 - `client_secret_wo_version` (Number) Change this number to send `client_secret_wo` again (secret rotation).
-- `email_domains` (List of String) Email domains routed to this provider by home realm discovery (FR-IDN-02).
+- `email_domains` (List of String) Email domains routed to this provider by home realm discovery (FR-IDN-02). Removing the attribute clears the list in place.
 - `enabled` (Boolean) Whether users can log in through this provider. Defaults to `true`.
-- `entra` (Attributes) Entra ID settings; required when `type` is `entra`, rejected otherwise. They cannot be removed in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing them replaces the identity provider. (see [below for nested schema](#nestedatt--entra))
-- `person_id_claim` (String) Claim that identifies the same person in the portal and admin clients' ID tokens (keycloak only; default `sub`). Kept when unset.
+- `entra` (Attributes) Entra ID settings; required when `type` is `entra`, rejected otherwise. They cannot be removed in place, because the type of a provider cannot change: removing them replaces the identity provider. (see [below for nested schema](#nestedatt--entra))
+- `person_id_claim` (String) Claim that identifies the same person in the portal and admin clients' ID tokens (keycloak only; default `sub`, null for entra). Removing it resets it to the default in place.
 - `scopes` (List of String) Requested scopes. ZeroRay's default is `openid`, `profile`, `email`. Kept when unset.
 
 ### Read-Only

@@ -23,6 +23,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/config"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/zerorayhq/terraform-provider-zeroray/internal/adminapi"
@@ -102,6 +103,12 @@ func accAdminClient(t *testing.T) *client {
 }
 
 func accApplicationConfig(suffix, appName string) string {
+	return accApplicationConfigWith(suffix, appName, "", "")
+}
+
+// accApplicationConfigWith adds attributes to the application (appExtra)
+// and to its http block (httpExtra).
+func accApplicationConfigWith(suffix, appName, appExtra, httpExtra string) string {
 	return fmt.Sprintf(`
 provider "zeroray" {}
 
@@ -119,11 +126,22 @@ resource "zeroray_application" "web" {
     host = "target-web"
     port = 8080
   }
+  %[3]s
   http = {
     identity_headers = true
+    %[4]s
   }
 }
-`, suffix, appName)
+`, suffix, appName, appExtra, httpExtra)
+}
+
+// accExpectUpdate checks that a step updates the resource in place.
+func accExpectUpdate(addrs ...string) resource.ConfigPlanChecks {
+	var checks []plancheck.PlanCheck
+	for _, a := range addrs {
+		checks = append(checks, plancheck.ExpectResourceAction(a, plancheck.ResourceActionUpdate))
+	}
+	return resource.ConfigPlanChecks{PreApply: checks}
 }
 
 // TestAccApplication creates a ray group and an HTTP application with a
@@ -131,6 +149,7 @@ resource "zeroray_application" "web" {
 // them; the plan must be empty after every step (FR-ADM-06, FR-ADM-07).
 func TestAccApplication(t *testing.T) {
 	suffix := accSuffix()
+	bundle := accCAPEM(t, "upstream-"+suffix+".zeroray.test")
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { accPreCheck(t) },
 		ProtoV6ProviderFactories: testProviderFactories,
@@ -145,8 +164,28 @@ func TestAccApplication(t *testing.T) {
 				),
 			},
 			{
-				Config: accApplicationConfig(suffix, "Acceptance web renamed"),
-				Check:  resource.TestCheckResourceAttr("zeroray_application.web", "name", "Acceptance web renamed"),
+				Config: accApplicationConfigWith(suffix, "Acceptance web renamed", `description = "acceptance test"`,
+					fmt.Sprintf("tls_server_name = %q\nca_bundle_pem = %q", "web-"+suffix+".zeroray.test", bundle)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_application.web", "name", "Acceptance web renamed"),
+					resource.TestCheckResourceAttr("zeroray_application.web", "description", "acceptance test"),
+					resource.TestCheckResourceAttr("zeroray_application.web", "http.tls_server_name", "web-"+suffix+".zeroray.test"),
+					resource.TestCheckResourceAttrSet("zeroray_application.web", "http.ca_bundle_pem"),
+				),
+			},
+			{ResourceName: "zeroray_application.web", ImportState: true, ImportStateVerify: true},
+			{
+				// Removing an optional attribute clears it (FR-ADM-06,
+				// FR-ADM-07): an update in place that sends null; the empty
+				// plan after the step shows that ZeroRay read it back cleared.
+				Config:           accApplicationConfig(suffix, "Acceptance web renamed"),
+				ConfigPlanChecks: accExpectUpdate("zeroray_application.web"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("zeroray_application.web", "description"),
+					resource.TestCheckNoResourceAttr("zeroray_application.web", "http.tls_server_name"),
+					resource.TestCheckNoResourceAttr("zeroray_application.web", "http.ca_bundle_pem"),
+					resource.TestCheckResourceAttr("zeroray_application.web", "http.tls_verify", "true"),
+				),
 			},
 			{ResourceName: "zeroray_ray_group.web", ImportState: true, ImportStateVerify: true},
 			{ResourceName: "zeroray_application.web", ImportState: true, ImportStateVerify: true},
@@ -333,7 +372,7 @@ func accFixtureApplication(t *testing.T, suffix string) string {
 // imports and destroys it (FR-ADM-06, FR-ADM-07).
 func TestAccIdentityProvider(t *testing.T) {
 	suffix := accSuffix()
-	cfg := func(version int) string {
+	cfgWith := func(version int, extra string) string {
 		return fmt.Sprintf(`
 provider "zeroray" {}
 
@@ -345,9 +384,17 @@ resource "zeroray_identity_provider" "acc" {
   client_secret_wo         = "secret-%[1]s-%[2]d"
   client_secret_wo_version = %[2]d
   enabled                  = false
+  %[3]s
 }
-`, suffix, version)
+`, suffix, version, extra)
 	}
+	cfg := func(version int) string { return cfgWith(version, "") }
+	optional := fmt.Sprintf(`
+  admin_client_id        = "acc-admin-%[1]s"
+  admin_client_secret_wo = "admin-secret-%[1]s"
+  email_domains          = ["acc-%[1]s.zeroray.test"]
+  person_id_claim        = "person_id"
+`, suffix)
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { accPreCheck(t) },
 		ProtoV6ProviderFactories: testProviderFactories,
@@ -359,7 +406,28 @@ resource "zeroray_identity_provider" "acc" {
 					resource.TestCheckNoResourceAttr("zeroray_identity_provider.acc", "client_secret_wo"),
 				),
 			},
-			{Config: cfg(2)},
+			{
+				Config: cfgWith(2, optional),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_identity_provider.acc", "admin_client_id", "acc-admin-"+suffix),
+					resource.TestCheckResourceAttr("zeroray_identity_provider.acc", "admin_client_secret_set", "true"),
+					resource.TestCheckResourceAttr("zeroray_identity_provider.acc", "email_domains.#", "1"),
+					resource.TestCheckResourceAttr("zeroray_identity_provider.acc", "person_id_claim", "person_id"),
+				),
+			},
+			{
+				// Removing an optional attribute clears it (FR-ADM-06,
+				// FR-ADM-07): the admin client and its secret are removed,
+				// the domains cleared and the claim back to its default.
+				Config:           cfg(2),
+				ConfigPlanChecks: accExpectUpdate("zeroray_identity_provider.acc"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("zeroray_identity_provider.acc", "admin_client_id"),
+					resource.TestCheckResourceAttr("zeroray_identity_provider.acc", "admin_client_secret_set", "false"),
+					resource.TestCheckNoResourceAttr("zeroray_identity_provider.acc", "email_domains.#"),
+					resource.TestCheckResourceAttr("zeroray_identity_provider.acc", "person_id_claim", "sub"),
+				),
+			},
 			{
 				ResourceName: "zeroray_identity_provider.acc", ImportState: true, ImportStateVerify: true,
 				ImportStateVerifyIgnore: []string{"client_secret_wo_version"},
@@ -447,6 +515,8 @@ data "zeroray_settings" "current" {}
 // (FR-ADM-06, FR-ADM-07, FR-POL-05).
 func TestAccWebhookEndpoint(t *testing.T) {
 	suffix := accSuffix()
+	bundle := accCAPEM(t, "edr-"+suffix+".zeroray.test")
+	clientCA := accCAPEM(t, "edr-client-ca-"+suffix+".zeroray.test")
 	cfg := func(version int, extra string) string {
 		return accPolicyProvider + fmt.Sprintf(`
 resource "zeroray_webhook_endpoint" "acc" {
@@ -486,6 +556,32 @@ data "zeroray_webhook_endpoints" "all" {
 				),
 			},
 			{
+				Config: cfg(2, fmt.Sprintf(`
+  timeout_ms              = 5000
+  ca_bundle_pem           = %q
+  inbound_auth            = "mutual_tls"
+  inbound_client_identity = "spiffe://edr-%s.zeroray.test/push"
+  inbound_client_ca_pem   = %q
+`, bundle, suffix, clientCA)), ConfigVariables: accPolicyVariables(),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "inbound_auth", "mutual_tls"),
+					resource.TestCheckResourceAttrSet("zeroray_webhook_endpoint.acc", "ca_bundle_pem"),
+					resource.TestCheckResourceAttrSet("zeroray_webhook_endpoint.acc", "inbound_client_ca_pem"),
+				),
+			},
+			{
+				// Removing an optional attribute clears it (FR-ADM-06,
+				// FR-ADM-07), together with the switch back to hmac.
+				Config: cfg(2, `timeout_ms = 5000`), ConfigVariables: accPolicyVariables(),
+				ConfigPlanChecks: accExpectUpdate("zeroray_webhook_endpoint.acc"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "inbound_auth", "hmac"),
+					resource.TestCheckNoResourceAttr("zeroray_webhook_endpoint.acc", "ca_bundle_pem"),
+					resource.TestCheckNoResourceAttr("zeroray_webhook_endpoint.acc", "inbound_client_identity"),
+					resource.TestCheckNoResourceAttr("zeroray_webhook_endpoint.acc", "inbound_client_ca_pem"),
+				),
+			},
+			{
 				ResourceName: "zeroray_webhook_endpoint.acc", ImportState: true, ImportStateVerify: true,
 				ImportStateVerifyIgnore: []string{"hmac_secret_wo_version"}, ConfigVariables: accPolicyVariables(),
 			},
@@ -498,6 +594,7 @@ data "zeroray_webhook_endpoints" "all" {
 // imports and destroys it (FR-ADM-06, FR-ADM-07, FR-AUD-04).
 func TestAccSiemDestination(t *testing.T) {
 	suffix := accSuffix()
+	bundle := accCAPEM(t, "siem-ca-"+suffix+".zeroray.test")
 	cfg := func(body string) string {
 		return fmt.Sprintf(`
 provider "zeroray" {}
@@ -527,6 +624,26 @@ resource "zeroray_siem_destination" "acc" {
 				),
 			},
 			{ResourceName: "zeroray_siem_destination.acc", ImportState: true, ImportStateVerify: true},
+			{
+				Config: cfg(fmt.Sprintf("  tls_ca_bundle_pem = %q\n  classes = [\"admin\"]", bundle)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("zeroray_siem_destination.acc", "tls_server_name"),
+					resource.TestCheckResourceAttrSet("zeroray_siem_destination.acc", "tls_ca_bundle_pem"),
+					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "classes.#", "1"),
+				),
+			},
+			{
+				// Removing an optional attribute clears it (FR-ADM-06,
+				// FR-ADM-07): tls null clears the TLS settings, classes null
+				// exports all classes.
+				Config:           cfg(""),
+				ConfigPlanChecks: accExpectUpdate("zeroray_siem_destination.acc"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "transport", "tcp_tls"),
+					resource.TestCheckNoResourceAttr("zeroray_siem_destination.acc", "tls_ca_bundle_pem"),
+					resource.TestCheckNoResourceAttr("zeroray_siem_destination.acc", "classes.#"),
+				),
+			},
 			{
 				Config: cfg(`  transport = "udp"`),
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -591,8 +708,10 @@ resource "zeroray_admin_role_mapping" "acc" {
 				ImportStateVerifyIgnore: []string{"group_display_name"},
 			},
 			{
-				Config: cfg("Policy Administrator", ""),
-				Check:  resource.TestCheckNoResourceAttr("zeroray_admin_role_mapping.acc", "group_display_name"),
+				// Removing the display name clears it with null (FR-ADM-06).
+				Config:           cfg("Policy Administrator", ""),
+				ConfigPlanChecks: accExpectUpdate("zeroray_admin_role_mapping.acc"),
+				Check:            resource.TestCheckNoResourceAttr("zeroray_admin_role_mapping.acc", "group_display_name"),
 			},
 		},
 	})
@@ -628,10 +747,22 @@ func accServerCertificate(t *testing.T, host string) (string, string) {
 	return cert, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
 }
 
+// accCAPEM returns a PEM certificate for trust bundle attributes, without
+// the comment line of accServerCertificate, so that ZeroRay stores exactly
+// the configured text.
+func accCAPEM(t *testing.T, host string) string {
+	t.Helper()
+	cert, _ := accServerCertificate(t, host)
+	return strings.TrimPrefix(cert, "# acceptance test leaf\n")
+}
+
 // TestAccCertificate creates a self-signed certificate and re-issues it
 // with another host name, then uploads a certificate with a write-only
 // key, replaces the chain and key, imports both and destroys them
-// (FR-ADM-06, FR-ADM-07, FR-CRT-01).
+// (FR-ADM-06, FR-ADM-07, FR-CRT-01). Clearing acme.account_email and
+// acme.dns_provider is covered by the unit tests (TestCertificateResource):
+// the k3d installation has no DNS provider and no HTTP-01 or TLS-ALPN-01
+// responder, so it cannot accept a certificate of source acme.
 func TestAccCertificate(t *testing.T) {
 	suffix := accSuffix()
 	host := "acc-upload-" + suffix + ".zeroray.test"

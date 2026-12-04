@@ -38,7 +38,7 @@ resource "zeroray_settings" "this" {
 - `recording_notice_en` (String) Recording notice shown before a recorded session, in English (FR-REC-02).
 - `session_absolute_lifetime_seconds` (Number) Absolute lifetime of user sessions (FR-IDN-06), 900 to 604800.
 - `session_idle_timeout_seconds` (Number) Idle timeout of user sessions (FR-IDN-06), 300 to 86400.
-- `upstream_ca_bundle_pem` (String) Default trust bundle for HTTPS targets (FR-CRT-03).
+- `upstream_ca_bundle_pem` (String) Default trust bundle for HTTPS targets (FR-CRT-03). Unset keeps the current value (like every attribute of this resource); set it to `""` to clear the bundle in place, so that only the private ACME root and the system trust store apply.
 
 ### Read-Only
 

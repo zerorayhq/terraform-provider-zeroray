@@ -48,7 +48,10 @@ type fakeAPI struct {
 	// with a body that does not decode (a wrong type for created_at), with
 	// the ETag and Location headers set.
 	garbleCreate map[string]bool
-	pageSize     int
+	// patches records the body of every accepted merge patch:
+	// "<collection>/<id>" (or "settings") -> bodies in order.
+	patches  map[string][]map[string]any
+	pageSize int
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -61,6 +64,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		secrets:      map[string][]string{},
 		staleNext:    map[string]bool{},
 		garbleCreate: map[string]bool{},
+		patches:      map[string][]map[string]any{},
 		pageSize:     2, // small pages so list data sources must follow next_cursor
 		settings: map[string]any{
 			"base_domain": "access.example.com",
@@ -105,6 +109,58 @@ var writeOnlyFields = map[string][]string{
 	"applications":       {"remote.credentials.password", "remote.credentials.private_key_pem", "remote.credentials.private_key_passphrase"},
 	"webhook-endpoints":  {"hmac_secret"},
 	"certificates":       {"private_key_pem"},
+}
+
+// clearableFields are the members whose null clears them in a merge patch
+// (ADR-0075 of zerorayhq/zeroray, api/merge_patch_null_test.go there). The
+// fake rejects null for every other member, as the control plane does for
+// required members, members with a server default and objects a resource
+// always has, and it rejects "" for these members: the provider clears
+// them with null (the control plane accepts "" for only some of them).
+var clearableFields = map[string][]string{
+	"applications": {"description", "http.ca_bundle_pem", "http.tls_server_name", "remote.credentials.username",
+		"remote.rdp.domain", "remote.recording.retention_days", "remote.ssh_host_key"},
+	"certificates":        {"acme.account_email", "acme.dns_provider"},
+	"identity-providers":  {"admin_client", "email_domains", "person_id_claim"},
+	"policies":            {"description"},
+	"ray-groups":          {"description"},
+	"siem-destinations":   {"tls", "tls.ca_bundle_pem", "tls.server_name", "classes"},
+	"webhook-endpoints":   {"ca_bundle_pem", "inbound_client_identity", "inbound_client_ca_pem"},
+	"admin-role-mappings": {"group_display_name"},
+	"settings":            {"upstream_trust.ca_bundle_pem", "policy.access_approver_idp_id"},
+}
+
+// checkNulls rejects a merge patch that sends null for a member that
+// cannot be cleared, or "" for one that can, with 422 and a JSON pointer.
+func checkNulls(w http.ResponseWriter, coll string, body map[string]any) bool {
+	var walk func(prefix string, m map[string]any) string
+	walk = func(prefix string, m map[string]any) string {
+		for k, v := range m {
+			p := prefix + k
+			clearable := slices.Contains(clearableFields[coll], p)
+			switch v := v.(type) {
+			case nil:
+				if !clearable {
+					return p
+				}
+			case string:
+				if clearable && v == "" {
+					return p
+				}
+			case map[string]any:
+				if bad := walk(p+".", v); bad != "" {
+					return bad
+				}
+			}
+		}
+		return ""
+	}
+	if bad := walk("", body); bad != "" {
+		problem(w, http.StatusUnprocessableEntity, "validation-failed", "Validation failed",
+			"pointer /"+strings.ReplaceAll(bad, ".", "/")+": null clears only optional members without a default; \"\" is not null")
+		return false
+	}
+	return true
 }
 
 // uniqueFields are the fields that must be unique in a collection.
@@ -278,9 +334,10 @@ func (f *fakeAPI) serveObject(w http.ResponseWriter, r *http.Request, coll, id s
 			problem(w, http.StatusUnprocessableEntity, "validation-failed", "Validation failed", "empty patch")
 			return
 		}
-		if !f.validate(w, coll, o, body) {
+		if !checkNulls(w, coll, body) || !f.validate(w, coll, o, body) {
 			return
 		}
+		f.patches[key] = append(f.patches[key], deepCopy(body))
 		f.takeSecrets(coll, id, body)
 		if coll == "policies" {
 			if d, ok := body["document"]; ok && !jsonDeepEqual(d, o["document"]) {
@@ -344,10 +401,14 @@ func (f *fakeAPI) serveSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body, ok := f.decode(w, r, "application/merge-patch+json")
-		if !ok {
+		if !ok || !checkNulls(w, "settings", body) {
 			return
 		}
+		f.patches["settings"] = append(f.patches["settings"], deepCopy(body))
 		merge(f.settings, body)
+		if u, ok := f.settings["upstream_trust"].(map[string]any); ok && len(u) == 0 {
+			delete(f.settings, "upstream_trust")
+		}
 		f.versions["settings"]++
 		writeJSON(w, http.StatusOK, f.settingsView())
 	default:
@@ -550,6 +611,11 @@ func (f *fakeAPI) derive(coll string, o, body map[string]any) {
 		if f != nil {
 			delete(o, "hostname")
 		}
+	case "identity-providers":
+		// The effective claim: a keycloak provider without one uses sub.
+		if o["type"] == "keycloak" {
+			setDefault(o, "person_id_claim", "sub")
+		}
 	case "webhook-endpoints":
 		dropEmpty(o, "ca_bundle_pem", "inbound_client_identity", "inbound_client_ca_pem")
 	case "siem-destinations":
@@ -563,7 +629,7 @@ func (f *fakeAPI) derive(coll string, o, body map[string]any) {
 			delete(o, "classes")
 		}
 	case "admin-role-mappings":
-		if o["group_display_name"] == "" {
+		if s, _ := o["group_display_name"].(string); s == "" {
 			if g, _ := o["group_id"].(string); strings.HasPrefix(g, "synced-") {
 				o["group_display_name"] = "Synced " + strings.TrimPrefix(g, "synced-")
 			}
@@ -693,6 +759,18 @@ func (f *fakeAPI) object(coll, id string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return deepCopy(f.objects[coll][id])
+}
+
+// lastPatch returns the last merge patch accepted for an object (coll/id,
+// or "settings"), or nil.
+func (f *fakeAPI) lastPatch(key string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.patches[key]
+	if len(p) == 0 {
+		return nil
+	}
+	return deepCopy(p[len(p)-1])
 }
 
 func (f *fakeAPI) allIfMatch() []string {

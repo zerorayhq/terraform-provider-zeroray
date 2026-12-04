@@ -37,7 +37,7 @@ func checkSecretWrites(f *fakeAPI, coll, field string, want ...string) resource.
 
 // TestWebhookEndpointResource covers create with the write-only HMAC
 // secret, rotation through hmac_secret_wo_version, clearing optional
-// values with "", import and the drift failure on 412 for
+// values with null, import and the drift failure on 412 for
 // zeroray_webhook_endpoint (FR-ADM-06, FR-POL-05).
 func TestWebhookEndpointResource(t *testing.T) {
 	f := newFakeAPI(t)
@@ -412,7 +412,8 @@ resource "zeroray_certificate" "acme" {
 				),
 			},
 			{
-				// Removing dns_provider clears it in place.
+				// Removing an optional attribute clears it: dns_provider is
+				// sent as null (FR-ADM-06, FR-ADM-07).
 				Config: fakeProviderConfig(f) + `
 resource "zeroray_certificate" "acme" {
   name      = "public"
@@ -428,11 +429,13 @@ resource "zeroray_certificate" "acme" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("zeroray_certificate.acme", "acme.challenge", "tls-alpn-01"),
 					resource.TestCheckNoResourceAttr("zeroray_certificate.acme", "acme.dns_provider"),
+					checkPatchNull(f, "certificates", "acme.dns_provider"),
+					checkPatchAbsent(f, "certificates", "acme.account_email"),
 				),
 			},
 			{
-				// Removing account_email cannot be done in place
-				// (zerorayhq/zeroray#190): the plan replaces the certificate.
+				// Removing account_email clears it in place with null
+				// (ADR-0075 of zerorayhq/zeroray).
 				Config: fakeProviderConfig(f) + `
 resource "zeroray_certificate" "acme" {
   name      = "public"
@@ -445,9 +448,12 @@ resource "zeroray_certificate" "acme" {
 }
 `,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("zeroray_certificate.acme", plancheck.ResourceActionReplace)},
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("zeroray_certificate.acme", plancheck.ResourceActionUpdate)},
 				},
-				Check: resource.TestCheckNoResourceAttr("zeroray_certificate.acme", "acme.account_email"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("zeroray_certificate.acme", "acme.account_email"),
+					checkPatchNull(f, "certificates", "acme.account_email"),
+				),
 			},
 		},
 	})
