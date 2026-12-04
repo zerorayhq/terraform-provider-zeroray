@@ -7,3 +7,4 @@
 crash.log
 *.tfvars
 !examples/**/*.tfvars.example
+dist-extra/

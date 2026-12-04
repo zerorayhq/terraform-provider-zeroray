@@ -1,0 +1,44 @@
+# Signed release for the OpenTofu and Terraform registries (FR-ADM-07).
+# Runs on version tags. Needs two repository secrets the owner provides
+# (README.md, "Releasing"); without them the job fails before building anything:
+#   GPG_PRIVATE_KEY  ASCII-armored private release key
+#   GPG_PASSPHRASE   its passphrase
+# The release is created as a draft for review before it is published.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Release key present
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          [ -n "$GPG_PRIVATE_KEY" ] || { echo "::error::the repository secret GPG_PRIVATE_KEY is not set (see Releasing in README.md)"; exit 1; }
+      - name: Import release key
+        id: gpg
+        uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_FINGERPRINT: ${{ steps.gpg.outputs.fingerprint }}

@@ -1,0 +1,66 @@
+# GoReleaser configuration for the OpenTofu and Terraform registries: zip
+# archives per platform, a SHA256SUMS file signed with the project's
+# release key (GPG), the registry manifest and the third-party notice of
+# ADR-0070 decision 3 (zerorayhq/zeroray). See README.md, "Releasing".
+version: 2
+
+before:
+  hooks:
+    - go mod download
+    - mkdir -p dist-extra
+    - scripts/third-party-notice.sh dist-extra/THIRD_PARTY_NOTICES.md
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [freebsd, windows, linux, darwin]
+    goarch: [amd64, "386", arm, arm64]
+    ignore:
+      - goos: darwin
+        goarch: "386"
+      - goos: darwin
+        goarch: arm
+      - goos: windows
+        goarch: arm
+    binary: "{{ .ProjectName }}_v{{ .Version }}"
+
+archives:
+  - formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - src: dist-extra/THIRD_PARTY_NOTICES.md
+        strip_parent: true
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
+
+signs:
+  - artifacts: checksum
+    args:
+      - "--batch"
+      - "--local-user"
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - "--output"
+      - "${signature}"
+      - "--detach-sign"
+      - "${artifact}"
+
+release:
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
+    - glob: dist-extra/THIRD_PARTY_NOTICES.md
+  draft: true
+
+changelog:
+  disable: true

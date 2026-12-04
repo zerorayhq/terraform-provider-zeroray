@@ -1,0 +1,76 @@
+# Build, vet, lint, unit tests and the generated-code drift check.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Minimum CLI version of the provider: write-only attributes need 1.11.
+  TOFU_VERSION: "1.13.11"
+
+jobs:
+  test:
+    name: Build and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      # The unit tests drive the provider through the OpenTofu CLI against an
+      # in-memory fake of the Admin API (FR-ADM-06). The JSON events are kept
+      # for the traceability report of zerorayhq/zeroray.
+      - name: Unit tests
+        run: |
+          mkdir -p bin
+          go test -count=1 -json ./... > bin/go-test.json || rc=$?
+          jq -rj 'select(.Action == "output") | .Output' bin/go-test.json | tail -100
+          exit "${rc:-0}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: go-test-events
+          path: bin/go-test.json
+          retention-days: 14
+      - name: Example formatting
+        run: tofu fmt -check -recursive -diff examples
+      # The Admin API client and docs/ are generated; a contract change in
+      # api/openapi/admin.yaml without regenerated code, or a schema change
+      # without regenerated docs, fails here.
+      - name: Generated code and docs are up to date
+        run: make check-generated
+
+  lint:
+    name: golangci-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Built from source with the Go version of go.mod, so the linter
+      # understands the module's language version.
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          install-mode: goinstall
