@@ -115,8 +115,10 @@ jobs:
           mkdir -p bin
           TF_ACC=1 go test -count=1 -timeout 30m -run '^TestAcc' -json ./internal/provider/ > bin/go-test-acc.json || rc=$?
           jq -rj 'select(.Action == "output") | .Output' bin/go-test-acc.json | tail -200
-          jq -e -s 'any(.[]; .Test == "TestAccHTTPApplicationWithPolicy" and .Action == "pass")' bin/go-test-acc.json >/dev/null \
-            || { echo "::error::TestAccHTTPApplicationWithPolicy did not pass"; rc=${rc:-1}; }
+          for t in TestAccApplication TestAccPolicyAssignment TestAccIdentityProvider TestAccSettings TestAccDataSources; do
+            jq -e -s --arg t "$t" 'any(.[]; .Test == $t and .Action == "pass")' bin/go-test-acc.json >/dev/null \
+              || { echo "::error::$t did not pass"; rc=${rc:-1}; }
+          done
           exit "${rc:-0}"
       - name: Example http-application (apply, empty re-plan, destroy)
         run: |
