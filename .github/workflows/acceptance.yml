@@ -7,6 +7,12 @@ name: Acceptance on k3d
 
 on:
   pull_request:
+  # Until the repository has a default branch, workflow_dispatch cannot
+  # start this workflow (GitHub offers it only for workflows on the default
+  # branch), so pushes to claude/ branches run it too. Remove this trigger
+  # once main exists.
+  push:
+    branches: ["claude/**"]
   workflow_dispatch:
     inputs:
       zeroray_ref:
