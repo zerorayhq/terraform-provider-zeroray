@@ -1,0 +1,9 @@
+/bin/
+/dist/
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+crash.log
+*.tfvars
+!examples/**/*.tfvars.example

@@ -1,0 +1,10 @@
+# oapi-codegen configuration for the vendored api/openapi/admin.yaml.
+# Models and client only; the same generator version as zerorayhq/zeroray
+# (go.mod tool directive), so the types match the server's.
+package: adminapi
+output: admin.gen.go
+generate:
+  models: true
+  client: true
+output-options:
+  skip-prune: true

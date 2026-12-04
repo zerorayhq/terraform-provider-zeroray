@@ -1,0 +1,5 @@
+# Pinned source of admin.yaml and LICENSE in this directory.
+# Written by scripts/refresh-admin-api.sh; do not edit by hand.
+# The acceptance workflow installs ZeroRay from the same commit.
+repository=zerorayhq/zeroray
+commit=a773d75d1924d052579e0e174bfc5515cfa64e6e
