@@ -152,9 +152,10 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 					"(keycloak only; default `sub`). Kept when unset.",
 			},
 			"entra": schema.SingleNestedAttribute{
-				Optional:            true,
-				PlanModifiers:       []planmodifier.Object{objectplanmodifier.RequiresReplaceIf(entraRemoved, "Removing entra replaces the identity provider.", "Removing `entra` replaces the identity provider.")},
-				MarkdownDescription: "Entra ID settings; required when `type` is `entra`, rejected otherwise.",
+				Optional:      true,
+				PlanModifiers: []planmodifier.Object{objectplanmodifier.RequiresReplaceIf(entraRemoved, "Removing entra replaces the identity provider.", "Removing `entra` replaces the identity provider.")},
+				MarkdownDescription: "Entra ID settings; required when `type` is `entra`, rejected otherwise. They cannot be " +
+					"removed in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing them replaces the identity provider.",
 				Attributes: map[string]schema.Attribute{
 					"tenant_id": schema.StringAttribute{
 						Required:            true,
@@ -174,7 +175,8 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				Optional:      true,
 				PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
 				MarkdownDescription: "OIDC client ID of the separate admin client. Unset disallows admin login through this " +
-					"provider; removing it replaces the identity provider, because the Admin API cannot remove an admin client.",
+					"provider. The admin client cannot be removed in place " +
+					"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the identity provider.",
 			},
 			"admin_client_secret_wo": schema.StringAttribute{
 				Optional: true, WriteOnly: true, Sensitive: true,

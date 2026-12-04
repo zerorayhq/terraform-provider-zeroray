@@ -113,12 +113,12 @@ Required:
 
 Optional:
 
-- `ca_bundle_pem` (String) Trust bundle for the target that replaces the settings' upstream bundle. Removing it replaces the application.
+- `ca_bundle_pem` (String) Trust bundle for the target that replaces the settings' upstream bundle. It cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.
 - `identity_headers` (Boolean) Send `X-Zeroray-User` and `X-Zeroray-Groups` to the target. Defaults to `false`.
 - `max_request_body_bytes` (Number) Largest request body accepted. Defaults to 104857600 (100 MiB).
 - `preserve_host` (Boolean) Send the public host name as `Host` instead of the target host. Defaults to `false`.
 - `request_timeout_seconds` (Number) Request timeout toward the target. Defaults to 60.
-- `tls_server_name` (String) Server name sent in TLS to the target. Removing it replaces the application.
+- `tls_server_name` (String) Server name sent in TLS to the target. It cannot be cleared in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.
 - `tls_verify` (Boolean) Verify the target's certificate for protocol `https` (FR-ACC-07). Defaults to `true`.
 
 

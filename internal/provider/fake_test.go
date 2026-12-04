@@ -5,6 +5,7 @@ package provider
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -97,6 +98,19 @@ func writeJSON(w http.ResponseWriter, status int, v map[string]any) {
 var writeOnlyFields = map[string][]string{
 	"identity-providers": {"client_secret", "admin_client.client_secret"},
 	"applications":       {"remote.credentials.password", "remote.credentials.private_key_pem", "remote.credentials.private_key_passphrase"},
+	"webhook-endpoints":  {"hmac_secret"},
+	"certificates":       {"private_key_pem"},
+}
+
+// uniqueFields are the fields that must be unique in a collection.
+var uniqueFields = map[string][]string{
+	"applications":       {"slug", "name"},
+	"policies":           {"name"},
+	"ray-groups":         {"name"},
+	"identity-providers": {"display_name"},
+	"webhook-endpoints":  {"name"},
+	"siem-destinations":  {"name"},
+	"certificates":       {"name"},
 }
 
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
@@ -191,17 +205,28 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 		if !ok {
 			return
 		}
-		if coll == "applications" || coll == "policies" || coll == "ray-groups" || coll == "identity-providers" {
+		switch {
+		case uniqueFields[coll] != nil:
 			for _, o := range f.objects[coll] {
-				for _, k := range []string{"slug", "name", "display_name"} {
+				for _, k := range uniqueFields[coll] {
 					if v, ok := body[k]; ok && v == o[k] {
 						problem(w, http.StatusConflict, "conflict", "Conflict", "a resource with this name already exists")
 						return
 					}
 				}
 			}
-		} else {
+		case coll == "admin-role-mappings":
+			for _, o := range f.objects[coll] {
+				if o["idp_id"] == body["idp_id"] && o["group_id"] == body["group_id"] && o["role"] == body["role"] {
+					problem(w, http.StatusConflict, "conflict", "Conflict", "this group already maps to this role")
+					return
+				}
+			}
+		default:
 			problem(w, http.StatusMethodNotAllowed, "method-not-allowed", "Method not allowed", coll)
+			return
+		}
+		if !f.validate(w, coll, nil, body) {
 			return
 		}
 		id := uuid.Must(uuid.NewV7()).String()
@@ -243,6 +268,9 @@ func (f *fakeAPI) serveObject(w http.ResponseWriter, r *http.Request, coll, id s
 			problem(w, http.StatusUnprocessableEntity, "validation-failed", "Validation failed", "empty patch")
 			return
 		}
+		if !f.validate(w, coll, o, body) {
+			return
+		}
 		f.takeSecrets(coll, id, body)
 		if coll == "policies" {
 			if d, ok := body["document"]; ok && !jsonDeepEqual(d, o["document"]) {
@@ -250,7 +278,7 @@ func (f *fakeAPI) serveObject(w http.ResponseWriter, r *http.Request, coll, id s
 			}
 		}
 		merge(o, body)
-		f.derive(coll, o)
+		f.derive(coll, o, body)
 		o["updated_at"] = time.Now().UTC().Format(time.RFC3339)
 		f.versions[key]++
 		writeJSON(w, http.StatusOK, f.view(coll, o))
@@ -409,13 +437,139 @@ func withDefaults(coll string, body map[string]any) map[string]any {
 		o["used_by"] = map[string]any{"applications": []any{}, "policies": []any{}}
 	case "ray-groups":
 		o["ray_count"], o["online_count"], o["application_count"] = float64(0), float64(0), float64(0)
+	case "webhook-endpoints":
+		setDefault(o, "timeout_ms", float64(3000))
+		setDefault(o, "default_ttl_seconds", float64(300))
+		setDefault(o, "inbound_auth", "hmac")
+		o["health"] = map[string]any{"last_success_at": nil, "last_error_at": nil, "last_error": nil}
+	case "siem-destinations":
+		setDefault(o, "enabled", true)
+		setDefault(o, "transport", "tcp_tls")
+		if o["transport"] == "udp" {
+			setDefault(o, "port", float64(514))
+		} else {
+			setDefault(o, "port", float64(6514))
+		}
+		o["delivery"] = map[string]any{"last_event_id": nil, "last_sent_at": nil, "lag_events": float64(0), "last_error": nil}
+	case "admin-role-mappings":
+		setDefault(o, "group_display_name", "")
+	case "certificates":
+		o["status"], o["last_error"], o["last_renewed_at"] = "valid", nil, nil
+		o["not_before"], o["not_after"] = "2026-12-01T00:00:00Z", "2027-03-01T00:00:00Z"
+		switch o["source"] {
+		case "self_signed":
+			o["certificate_pem"] = fakeCertificatePEM(o["hostnames"], 1)
+		case "acme":
+			o["status"], o["not_before"], o["not_after"] = "pending", nil, nil
+			a := o["acme"].(map[string]any)
+			setDefault(a, "challenge", "dns-01")
+		}
 	}
+	f := (*fakeAPI)(nil)
+	f.derive(coll, o, body)
 	return o
 }
 
-func (f *fakeAPI) derive(coll string, o map[string]any) {
-	if coll == "applications" {
-		delete(o, "hostname")
+// fakeCertificatePEM is a stand-in for a certificate the control plane
+// issues; serial distinguishes re-issued certificates.
+func fakeCertificatePEM(hostnames any, serial int) string {
+	b, _ := json.Marshal(map[string]any{"hostnames": hostnames, "serial": serial})
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b}))
+}
+
+// reencodePEM decodes and re-encodes every PEM block, as the control plane
+// does with an uploaded chain: line endings and surrounding text change.
+func reencodePEM(s string) string {
+	var out []byte
+	rest := []byte(s)
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			return string(out)
+		}
+		out = append(out, pem.EncodeToMemory(b)...)
+	}
+}
+
+// validate checks the rules of the control plane the provider relies on.
+// cur is nil on create.
+func (f *fakeAPI) validate(w http.ResponseWriter, coll string, cur, body map[string]any) bool {
+	fail := func(detail string) bool {
+		problem(w, http.StatusUnprocessableEntity, "validation-failed", "Validation failed", detail)
+		return false
+	}
+	switch coll {
+	case "webhook-endpoints":
+		if cur == nil && body["hmac_secret"] == nil {
+			return fail("hmac_secret is required")
+		}
+	case "certificates":
+		src := body["source"]
+		if cur != nil {
+			src = cur["source"]
+		}
+		_, hasCert := body["certificate_pem"]
+		_, hasKey := body["private_key_pem"]
+		if src != "upload" && (hasCert || hasKey) || src != "acme" && body["acme"] != nil {
+			return fail("field_not_applicable")
+		}
+		if src == "upload" && (hasCert || hasKey || cur == nil) && (!hasCert || !hasKey) {
+			return fail("upload_required: certificate_pem and private_key_pem")
+		}
+	case "admin-role-mappings":
+		if id, _ := body["idp_id"].(string); id != "" && f.objects["identity-providers"][id] == nil {
+			return fail("no such identity provider")
+		}
+	}
+	return true
+}
+
+// derive applies what the control plane derives after a write; body is the
+// request body.
+func (f *fakeAPI) derive(coll string, o, body map[string]any) {
+	dropEmpty := func(m map[string]any, keys ...string) {
+		for _, k := range keys {
+			if m[k] == "" {
+				delete(m, k)
+			}
+		}
+	}
+	switch coll {
+	case "applications":
+		if f != nil {
+			delete(o, "hostname")
+		}
+	case "webhook-endpoints":
+		dropEmpty(o, "ca_bundle_pem", "inbound_client_identity", "inbound_client_ca_pem")
+	case "siem-destinations":
+		if t, ok := o["tls"].(map[string]any); ok {
+			dropEmpty(t, "server_name", "ca_bundle_pem")
+			if len(t) == 0 {
+				delete(o, "tls")
+			}
+		}
+		if cl, ok := o["classes"].([]any); ok && len(cl) == 0 {
+			delete(o, "classes")
+		}
+	case "admin-role-mappings":
+		if o["group_display_name"] == "" {
+			if g, _ := o["group_id"].(string); strings.HasPrefix(g, "synced-") {
+				o["group_display_name"] = "Synced " + strings.TrimPrefix(g, "synced-")
+			}
+		}
+	case "certificates":
+		if a, ok := o["acme"].(map[string]any); ok {
+			dropEmpty(a, "dns_provider")
+		}
+		if c, ok := body["certificate_pem"].(string); ok {
+			o["certificate_pem"] = reencodePEM(c)
+		}
+		if _, ok := body["hostnames"]; ok && f != nil && o["source"] == "self_signed" {
+			serial, _ := o["serial"].(float64)
+			o["serial"] = serial + 1
+			o["certificate_pem"] = fakeCertificatePEM(o["hostnames"], int(serial)+1)
+		}
 	}
 }
 
@@ -428,6 +582,11 @@ func (f *fakeAPI) view(coll string, o map[string]any) map[string]any {
 		v["hostname"] = fmt.Sprintf("%s.%s", o["slug"], "access.example.com")
 	case "identity-providers":
 		v["client_secret_set"] = o["client_secret_set"] == true
+	case "webhook-endpoints":
+		v["hmac_secret_set"] = o["hmac_secret_set"] == true
+	case "certificates":
+		delete(v, "private_key_pem_set")
+		delete(v, "serial")
 	}
 	return v
 }
@@ -494,6 +653,28 @@ func (f *fakeAPI) mutate(coll, id string, patch map[string]any) {
 	defer f.mu.Unlock()
 	merge(f.objects[coll][id], patch)
 	f.versions[coll+"/"+id]++
+}
+
+// seed stores an object as if the control plane had created it outside the
+// Admin API (data plane replicas, which join).
+func (f *fakeAPI) seed(coll string, o map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := uuid.Must(uuid.NewV7()).String()
+	o["id"] = id
+	if f.objects[coll] == nil {
+		f.objects[coll] = map[string]map[string]any{}
+	}
+	f.objects[coll][id] = o
+	f.order[coll] = append(f.order[coll], id)
+	f.versions[coll+"/"+id] = 1
+}
+
+// object returns a copy of a stored object.
+func (f *fakeAPI) object(coll, id string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return deepCopy(f.objects[coll][id])
 }
 
 func (f *fakeAPI) allIfMatch() []string {

@@ -483,3 +483,177 @@ func (d *currentUserDataSource) Read(ctx context.Context, _ datasource.ReadReque
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
+
+// zeroray_identity_providers
+
+type identityProvidersDataSource struct{ baseDataSource }
+
+func newIdentityProvidersDataSource() datasource.DataSource { return &identityProvidersDataSource{} }
+
+type identityProvidersModel struct {
+	IdentityProviders []identityProviderListItem `tfsdk:"identity_providers"`
+}
+
+type identityProviderListItem struct {
+	ID            types.String `tfsdk:"id"`
+	DisplayName   types.String `tfsdk:"display_name"`
+	Type          types.String `tfsdk:"type"`
+	Issuer        types.String `tfsdk:"issuer"`
+	ClientID      types.String `tfsdk:"client_id"`
+	Scopes        types.List   `tfsdk:"scopes"`
+	EmailDomains  types.List   `tfsdk:"email_domains"`
+	AdminClientID types.String `tfsdk:"admin_client_id"`
+	Enabled       types.Bool   `tfsdk:"enabled"`
+}
+
+func (d *identityProvidersDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_identity_providers"
+}
+
+func (d *identityProvidersDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "Lists all identity providers. Secrets are never returned.",
+		Attributes: map[string]schema.Attribute{
+			"identity_providers": schema.ListNestedAttribute{
+				Computed:            true,
+				MarkdownDescription: "The identity providers.",
+				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"id":           computedString("Identity provider ID."),
+					"display_name": computedString("Label on the login page."),
+					"type":         computedString("`keycloak` or `entra`."),
+					"issuer":       computedString("OIDC issuer URL."),
+					"client_id":    computedString("OIDC client ID of the portal client."),
+					"scopes": schema.ListAttribute{
+						Computed: true, ElementType: types.StringType, MarkdownDescription: "Requested scopes.",
+					},
+					"email_domains": schema.ListAttribute{
+						Computed: true, ElementType: types.StringType,
+						MarkdownDescription: "Email domains routed to this provider, or null.",
+					},
+					"admin_client_id": computedString("OIDC client ID of the admin client, or null when admin login through this provider is not allowed."),
+					"enabled":         computedBool("Whether users can log in through this provider."),
+				}},
+			},
+		},
+	}
+}
+
+func (d *identityProvidersDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+	params := adminapi.ListIdentityProvidersParams{Limit: ptr(pageLimit)}
+	items, err := listAll(ctx, func(ctx context.Context, cursor *string) ([]adminapi.IdentityProvider, *string, error) {
+		params.Cursor = cursor
+		res, err := d.c.api.ListIdentityProvidersWithResponse(ctx, &params)
+		if err = check("list identity providers", err, res, http.StatusOK); err != nil {
+			return nil, nil, err
+		}
+		return res.JSON200.Items, res.JSON200.NextCursor, nil
+	})
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Cannot list identity providers", "identity providers", err)
+		return
+	}
+	m := identityProvidersModel{IdentityProviders: make([]identityProviderListItem, 0, len(items))}
+	for _, p := range items {
+		item := identityProviderListItem{
+			ID: idValue(p.Id), DisplayName: types.StringValue(p.DisplayName), Type: types.StringValue(string(p.Type)),
+			Issuer: types.StringValue(p.Issuer), ClientID: types.StringValue(p.ClientId),
+			Scopes: stringList(ctx, p.Scopes, &resp.Diagnostics), EmailDomains: types.ListNull(types.StringType),
+			AdminClientID: types.StringNull(), Enabled: types.BoolValue(p.Enabled),
+		}
+		if p.EmailDomains != nil && len(*p.EmailDomains) > 0 {
+			item.EmailDomains = stringList(ctx, *p.EmailDomains, &resp.Diagnostics)
+		}
+		if p.AdminClient != nil {
+			item.AdminClientID = types.StringValue(p.AdminClient.ClientId)
+		}
+		m.IdentityProviders = append(m.IdentityProviders, item)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+}
+
+// zeroray_data_planes
+
+type dataPlanesDataSource struct{ baseDataSource }
+
+func newDataPlanesDataSource() datasource.DataSource { return &dataPlanesDataSource{} }
+
+type dataPlanesModel struct {
+	DataPlanes []dataPlaneListItem `tfsdk:"data_planes"`
+}
+
+type dataPlaneListItem struct {
+	ID                  types.String `tfsdk:"id"`
+	Name                types.String `tfsdk:"name"`
+	SpiffeID            types.String `tfsdk:"spiffe_id"`
+	Version             types.String `tfsdk:"version"`
+	State               types.String `tfsdk:"state"`
+	JoinedAt            types.String `tfsdk:"joined_at"`
+	LastSeenAt          types.String `tfsdk:"last_seen_at"`
+	CertificateNotAfter types.String `tfsdk:"certificate_not_after"`
+	EdgeLinks           types.Int64  `tfsdk:"edge_links"`
+	RevokedAt           types.String `tfsdk:"revoked_at"`
+}
+
+func (d *dataPlanesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_data_planes"
+}
+
+func (d *dataPlanesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "Lists the data plane replicas that joined the installation (section 5.13). Replicas join " +
+			"with a data plane join token; the provider does not manage them.",
+		Attributes: map[string]schema.Attribute{
+			"data_planes": schema.ListNestedAttribute{
+				Computed:            true,
+				MarkdownDescription: "The data plane replicas.",
+				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"id":                    computedString("Data plane replica ID."),
+					"name":                  computedString("Replica name sent at join."),
+					"spiffe_id":             computedString("SPIFFE ID of the replica certificate."),
+					"version":               computedString("Data plane version, or null."),
+					"state":                 computedString("`online`, `offline` or `revoked`."),
+					"joined_at":             computedString("Join time (RFC 3339)."),
+					"last_seen_at":          computedString("Last contact (RFC 3339), or null."),
+					"certificate_not_after": computedString("Expiry of the replica certificate (RFC 3339)."),
+					"edge_links":            computedInt("Control plane replicas holding an edge link to it now."),
+					"revoked_at":            computedString("Revocation time (RFC 3339), or null."),
+				}},
+			},
+		},
+	}
+}
+
+func (d *dataPlanesDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
+	params := adminapi.ListDataPlanesParams{Limit: ptr(pageLimit)}
+	items, err := listAll(ctx, func(ctx context.Context, cursor *string) ([]adminapi.DataPlane, *string, error) {
+		params.Cursor = cursor
+		res, err := d.c.api.ListDataPlanesWithResponse(ctx, &params)
+		if err = check("list data planes", err, res, http.StatusOK); err != nil {
+			return nil, nil, err
+		}
+		return res.JSON200.Items, res.JSON200.NextCursor, nil
+	})
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Cannot list data planes", "data planes", err)
+		return
+	}
+	m := dataPlanesModel{DataPlanes: make([]dataPlaneListItem, 0, len(items))}
+	for _, p := range items {
+		item := dataPlaneListItem{
+			ID: idValue(p.Id), Name: stringValue(p.Name), SpiffeID: stringValue(p.SpiffeId), Version: stringValue(p.Version),
+			State: types.StringNull(), JoinedAt: timeValue(p.JoinedAt), LastSeenAt: timeValue(p.LastSeenAt),
+			CertificateNotAfter: types.StringNull(), EdgeLinks: types.Int64Value(0), RevokedAt: timeValue(p.RevokedAt),
+		}
+		if p.State != nil {
+			item.State = types.StringValue(string(*p.State))
+		}
+		if p.Certificate != nil {
+			item.CertificateNotAfter = timeValue(&p.Certificate.NotAfter)
+		}
+		if p.EdgeLinks != nil {
+			item.EdgeLinks = types.Int64Value(int64(len(*p.EdgeLinks)))
+		}
+		m.DataPlanes = append(m.DataPlanes, item)
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
+}

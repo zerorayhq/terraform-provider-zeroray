@@ -25,24 +25,35 @@ var mutableCollections = map[string]string{
 	"/policies":                 "zeroray_policy",
 	"/ray-groups":               "zeroray_ray_group",
 	"/settings":                 "zeroray_settings",
+	"/webhook-endpoints":        "zeroray_webhook_endpoint",
+	"/siem-destinations":        "zeroray_siem_destination",
+	"/admin-role-mappings":      "zeroray_admin_role_mapping",
+	"/certificates":             "zeroray_certificate",
 }
 
-// pendingCollections are mutable collections without a provider resource
-// yet, with the reason. Phase 2 of zerorayhq/zeroray#160 removes entries
-// from here; the README lists them as the provider's to-do list.
+// unmanagedCollections are mutable collections that the provider
+// deliberately does not manage as resources, with the reason; the README
+// explains each decision. Data sources read them.
+var unmanagedCollections = map[string]string{
+	"/rays": "runtime object created by enrollment, not by the Admin API; only name and description can be " +
+		"patched and deletion needs a revocation first, so a resource could neither create nor destroy it " +
+		"(data source zeroray_rays)",
+	"/dataplanes": "runtime object created by the data plane join; no update operation, delete only after " +
+		"revocation (data source zeroray_data_planes)",
+}
+
+// pendingCollections are collections that wait for an owner decision
+// before the provider manages them; the README lists them as open.
 var pendingCollections = map[string]string{
-	"/rays":                "phase 2: rays enroll themselves; a resource would adopt one to set name and description",
-	"/dataplanes":          "phase 2: data plane replicas join themselves; delete only",
-	"/certificates":        "phase 2: uploaded certificates carry write-only private keys",
-	"/siem-destinations":   "phase 2",
-	"/webhook-endpoints":   "phase 2: HMAC secret is write-only",
-	"/admin-role-mappings": "phase 2",
+	"/api-tokens":        "one-time secret returned only by create: resource or ephemeral resource (ADR-0070 open question)",
+	"/enrollment-tokens": "one-time secret returned only by create: resource or ephemeral resource (ADR-0070 open question)",
 }
 
 // TestEveryMutableResourceHasAProviderResource fails when the vendored
-// admin.yaml has a mutable resource that neither a provider resource
-// manages nor the pending list names (FR-ADM-06, FR-ADM-07, ADR-0070
-// decision 6).
+// admin.yaml has a mutable resource (an operation with a required
+// If-Match) or a top-level collection with a create operation that is
+// neither managed by a provider resource nor named in the unmanaged or
+// pending lists (FR-ADM-06, FR-ADM-07, ADR-0070 decision 6).
 func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 	raw, err := os.ReadFile("../../api/openapi/admin.yaml")
 	if err != nil {
@@ -61,6 +72,9 @@ func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 	found := map[string]bool{}
 	for p, ops := range doc.Paths {
 		for method, op := range ops {
+			if method == "post" && strings.Count(p, "/") == 1 && !strings.Contains(p, ":") {
+				found[p] = true // a creatable collection
+			}
 			if method != "put" && method != "patch" && method != "delete" {
 				continue
 			}
@@ -85,22 +99,29 @@ func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 			}
 			continue
 		}
-		if _, ok := pendingCollections[coll]; !ok {
+		_, unmanaged := unmanagedCollections[coll]
+		_, pending := pendingCollections[coll]
+		if !unmanaged && !pending {
 			missing = append(missing, coll)
 		}
 	}
 	sort.Strings(missing)
 	if len(missing) > 0 {
-		t.Errorf("admin.yaml has mutable resources without a provider resource or a pending entry: %s", strings.Join(missing, ", "))
+		t.Errorf("admin.yaml has mutable or creatable collections without a provider resource, an unmanaged or a pending entry: %s", strings.Join(missing, ", "))
 	}
 	for coll := range mutableCollections {
 		if !found[coll] {
 			t.Errorf("%s is mapped to a provider resource but is not a mutable resource in admin.yaml", coll)
 		}
 	}
-	for coll := range pendingCollections {
-		if !found[coll] {
-			t.Errorf("pending entry %s is not a mutable resource in admin.yaml any more; remove it", coll)
+	for _, list := range []map[string]string{unmanagedCollections, pendingCollections} {
+		for coll := range list {
+			if !found[coll] {
+				t.Errorf("entry %s is not a mutable or creatable collection in admin.yaml any more; remove it", coll)
+			}
+			if _, ok := mutableCollections[coll]; ok {
+				t.Errorf("%s is both managed and listed as unmanaged or pending", coll)
+			}
 		}
 	}
 }

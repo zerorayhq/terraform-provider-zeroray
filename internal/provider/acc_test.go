@@ -5,7 +5,14 @@ package provider
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -307,7 +314,7 @@ resource "zeroray_settings" "this" {
 	})
 }
 
-// TestAccDataSources reads every phase 1 data source with the System
+// TestAccDataSources reads every data source with the System
 // Administrator token (FR-ADM-06, FR-ADM-07).
 func TestAccDataSources(t *testing.T) {
 	resource.Test(t, resource.TestCase{
@@ -322,6 +329,8 @@ data "zeroray_policies" "all" {}
 data "zeroray_ray_groups" "all" {}
 data "zeroray_rays" "all" {}
 data "zeroray_current_user" "me" {}
+data "zeroray_identity_providers" "all" {}
+data "zeroray_data_planes" "all" {}
 `,
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttrSet("data.zeroray_applications.all", "applications.#"),
@@ -330,7 +339,284 @@ data "zeroray_current_user" "me" {}
 				resource.TestCheckResourceAttrSet("data.zeroray_rays.all", "rays.#"),
 				resource.TestCheckResourceAttr("data.zeroray_current_user.me", "type", "api_token"),
 				resource.TestCheckTypeSetElemAttr("data.zeroray_current_user.me", "roles.*", "System Administrator"),
+				resource.TestCheckResourceAttrSet("data.zeroray_identity_providers.all", "identity_providers.#"),
+				// The k3d installation has joined data plane replicas.
+				resource.TestCheckResourceAttrWith("data.zeroray_data_planes.all", "data_planes.#", func(v string) error {
+					if v == "0" {
+						return fmt.Errorf("no data plane replicas listed")
+					}
+					return nil
+				}),
 			),
 		}},
+	})
+}
+
+// TestAccWebhookEndpoint creates a webhook endpoint with a Policy
+// Administrator token and a write-only HMAC secret, rotates the secret,
+// changes and clears optional values, imports and destroys it
+// (FR-ADM-06, FR-ADM-07, FR-POL-05).
+func TestAccWebhookEndpoint(t *testing.T) {
+	suffix := accSuffix()
+	cfg := func(version int, extra string) string {
+		return accPolicyProvider + fmt.Sprintf(`
+resource "zeroray_webhook_endpoint" "acc" {
+  name                   = "acc-%[1]s"
+  url                    = "https://edr-%[1]s.example.com/zeroray/verdict"
+  hmac_secret_wo         = "acc-hmac-%[1]s-%[2]d-0123456789abcdef0123456789"
+  hmac_secret_wo_version = %[2]d
+  %[3]s
+}
+`, suffix, version, extra)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { accPreCheck(t) },
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(1, `default_ttl_seconds = 120`), ConfigVariables: accPolicyVariables(),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "hmac_secret_set", "true"),
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "timeout_ms", "3000"),
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "default_ttl_seconds", "120"),
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "inbound_auth", "hmac"),
+				),
+			},
+			{
+				Config: cfg(2, `timeout_ms = 5000`), ConfigVariables: accPolicyVariables(),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "timeout_ms", "5000"),
+					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "default_ttl_seconds", "300"),
+				),
+			},
+			{
+				ResourceName: "zeroray_webhook_endpoint.acc", ImportState: true, ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{"hmac_secret_wo_version"}, ConfigVariables: accPolicyVariables(),
+			},
+		},
+	})
+}
+
+// TestAccSiemDestination creates a SIEM destination with TLS settings and
+// event classes, switches it to UDP (default port, settings cleared),
+// imports and destroys it (FR-ADM-06, FR-ADM-07, FR-AUD-04).
+func TestAccSiemDestination(t *testing.T) {
+	suffix := accSuffix()
+	cfg := func(body string) string {
+		return fmt.Sprintf(`
+provider "zeroray" {}
+
+resource "zeroray_siem_destination" "acc" {
+  name    = "acc-%s"
+  host    = "syslog.invalid"
+  format  = "kv"
+  enabled = false
+%s
+}
+`, suffix, body)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { accPreCheck(t) },
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(`
+  tls_server_name = "siem.example.com"
+  classes         = ["admin", "auth"]
+`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "port", "6514"),
+					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "transport", "tcp_tls"),
+					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "classes.#", "2"),
+				),
+			},
+			{ResourceName: "zeroray_siem_destination.acc", ImportState: true, ImportStateVerify: true},
+			{
+				Config: cfg(`  transport = "udp"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "port", "514"),
+					resource.TestCheckNoResourceAttr("zeroray_siem_destination.acc", "tls_server_name"),
+					resource.TestCheckNoResourceAttr("zeroray_siem_destination.acc", "classes.#"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccAdminRoleMapping maps a group of a (disabled) identity provider
+// to the Auditor role, changes role and display name, imports and
+// destroys both (FR-ADM-06, FR-ADM-07).
+func TestAccAdminRoleMapping(t *testing.T) {
+	suffix := accSuffix()
+	cfg := func(role, extra string) string {
+		return fmt.Sprintf(`
+provider "zeroray" {}
+
+resource "zeroray_identity_provider" "acc" {
+  display_name           = "Acceptance %[1]s"
+  type                   = "keycloak"
+  issuer                 = "https://idp-%[1]s.example.com/realms/acc"
+  client_id              = "acc-%[1]s"
+  client_secret_wo       = "secret-%[1]s"
+  admin_client_id        = "acc-admin-%[1]s"
+  admin_client_secret_wo = "admin-secret-%[1]s"
+  enabled                = false
+}
+
+resource "zeroray_admin_role_mapping" "acc" {
+  idp_id   = zeroray_identity_provider.acc.id
+  group_id = "acc-group-%[1]s"
+  role     = %[2]q
+  %[3]s
+}
+`, suffix, role, extra)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { accPreCheck(t) },
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("Auditor", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_admin_role_mapping.acc", "role", "Auditor"),
+					resource.TestCheckResourceAttrPair("zeroray_admin_role_mapping.acc", "idp_id", "zeroray_identity_provider.acc", "id"),
+				),
+			},
+			{
+				Config: cfg("Policy Administrator", `group_display_name = "Acceptance policy admins"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_admin_role_mapping.acc", "role", "Policy Administrator"),
+					resource.TestCheckResourceAttr("zeroray_admin_role_mapping.acc", "group_display_name", "Acceptance policy admins"),
+				),
+			},
+			{
+				ResourceName: "zeroray_admin_role_mapping.acc", ImportState: true, ImportStateVerify: true,
+				// The display name is imported only when the configuration sets it.
+				ImportStateVerifyIgnore: []string{"group_display_name"},
+			},
+			{
+				Config: cfg("Policy Administrator", ""),
+				Check:  resource.TestCheckNoResourceAttr("zeroray_admin_role_mapping.acc", "group_display_name"),
+			},
+		},
+	})
+}
+
+// accServerCertificate returns a self-signed ECDSA server certificate for
+// host, preceded by a comment line that the control plane drops when it
+// re-encodes the chain, and its PKCS #8 private key.
+func accServerCertificate(t *testing.T, host string) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(30 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := "# acceptance test leaf\n" + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	return cert, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+}
+
+// TestAccCertificate creates a self-signed certificate and re-issues it
+// with another host name, then uploads a certificate with a write-only
+// key, replaces the chain and key, imports both and destroys them
+// (FR-ADM-06, FR-ADM-07, FR-CRT-01).
+func TestAccCertificate(t *testing.T) {
+	suffix := accSuffix()
+	host := "acc-upload-" + suffix + ".zeroray.test"
+	cert1, key1 := accServerCertificate(t, host)
+	cert2, key2 := accServerCertificate(t, host)
+	cfg := func(selfHosts string, version int) string {
+		return fmt.Sprintf(`
+provider "zeroray" {}
+
+variable "cert" {
+  type = string
+}
+
+variable "key" {
+  type      = string
+  sensitive = true
+}
+
+resource "zeroray_certificate" "self" {
+  name      = "acc-self-%[1]s"
+  source    = "self_signed"
+  hostnames = [%[2]s]
+}
+
+resource "zeroray_certificate" "upload" {
+  name                       = "acc-upload-%[1]s"
+  source                     = "upload"
+  hostnames                  = [%[3]q]
+  certificate_pem            = var.cert
+  private_key_pem_wo         = var.key
+  private_key_pem_wo_version = %[4]d
+}
+`, suffix, selfHosts, host, version)
+	}
+	vars := func(cert, key string) config.Variables {
+		return config.Variables{"cert": config.StringVariable(cert), "key": config.StringVariable(key)}
+	}
+	selfA := fmt.Sprintf("%q", "acc-self-"+suffix+".zeroray.test")
+	selfB := selfA + fmt.Sprintf(", %q", "acc-self-b-"+suffix+".zeroray.test")
+	var firstPEM string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { accPreCheck(t) },
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(selfA, 1), ConfigVariables: vars(cert1, key1),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_certificate.self", "status", "valid"),
+					resource.TestCheckResourceAttrWith("zeroray_certificate.self", "certificate_pem", func(v string) error {
+						firstPEM = v
+						return nil
+					}),
+					resource.TestCheckResourceAttr("zeroray_certificate.upload", "status", "valid"),
+					resource.TestCheckResourceAttr("zeroray_certificate.upload", "certificate_pem", cert1),
+				),
+			},
+			{
+				// Another host name re-issues the self-signed certificate; a new
+				// chain is uploaded with its key.
+				Config: cfg(selfB, 1), ConfigVariables: vars(cert2, key2),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_certificate.self", "hostnames.#", "2"),
+					resource.TestCheckResourceAttrWith("zeroray_certificate.self", "certificate_pem", func(v string) error {
+						if v == firstPEM {
+							return fmt.Errorf("self-signed certificate not re-issued")
+						}
+						return nil
+					}),
+					resource.TestCheckResourceAttr("zeroray_certificate.upload", "certificate_pem", cert2),
+				),
+			},
+			{
+				// A new key version uploads chain and key again.
+				Config: cfg(selfB, 2), ConfigVariables: vars(cert2, key2),
+			},
+			{ResourceName: "zeroray_certificate.self", ImportState: true, ImportStateVerify: true, ConfigVariables: vars(cert2, key2)},
+			{
+				ResourceName: "zeroray_certificate.upload", ImportState: true, ImportStateVerify: true, ConfigVariables: vars(cert2, key2),
+				// The control plane returns the re-encoded chain without the comment line.
+				ImportStateVerifyIgnore: []string{"certificate_pem", "private_key_pem_wo_version"},
+			},
+		},
 	})
 }

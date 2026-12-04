@@ -58,7 +58,7 @@ variable "admin_client_secret" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `admin_client_id` (String) OIDC client ID of the separate admin client. Unset disallows admin login through this provider; removing it replaces the identity provider, because the Admin API cannot remove an admin client.
+- `admin_client_id` (String) OIDC client ID of the separate admin client. Unset disallows admin login through this provider. The admin client cannot be removed in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the identity provider.
 - `admin_client_secret_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Write-only secret of the admin client. Required with `admin_client_id` on create; sent again only when `admin_client_secret_wo_version` changes or the admin client ID changes.
 - `admin_client_secret_wo_version` (Number) Change this number to send `admin_client_secret_wo` again.
 - `claims` (Attributes) Claim mapping. Kept when unset. (see [below for nested schema](#nestedatt--claims))
@@ -66,7 +66,7 @@ variable "admin_client_secret" {
 - `client_secret_wo_version` (Number) Change this number to send `client_secret_wo` again (secret rotation).
 - `email_domains` (List of String) Email domains routed to this provider by home realm discovery (FR-IDN-02).
 - `enabled` (Boolean) Whether users can log in through this provider. Defaults to `true`.
-- `entra` (Attributes) Entra ID settings; required when `type` is `entra`, rejected otherwise. (see [below for nested schema](#nestedatt--entra))
+- `entra` (Attributes) Entra ID settings; required when `type` is `entra`, rejected otherwise. They cannot be removed in place ([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing them replaces the identity provider. (see [below for nested schema](#nestedatt--entra))
 - `person_id_claim` (String) Claim that identifies the same person in the portal and admin clients' ID tokens (keycloak only; default `sub`). Kept when unset.
 - `scopes` (List of String) Requested scopes. ZeroRay's default is `openid`, `profile`, `email`. Kept when unset.
 

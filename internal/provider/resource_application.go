@@ -208,14 +208,16 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 						MarkdownDescription: "Verify the target's certificate for protocol `https` (FR-ACC-07). Defaults to `true`.",
 					},
 					"ca_bundle_pem": schema.StringAttribute{
-						Optional:            true,
-						PlanModifiers:       []planmodifier.String{requiresReplaceIfRemoved()},
-						MarkdownDescription: "Trust bundle for the target that replaces the settings' upstream bundle. Removing it replaces the application.",
+						Optional:      true,
+						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
+						MarkdownDescription: "Trust bundle for the target that replaces the settings' upstream bundle. It cannot be cleared in place " +
+							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.",
 					},
 					"tls_server_name": schema.StringAttribute{
-						Optional:            true,
-						PlanModifiers:       []planmodifier.String{requiresReplaceIfRemoved()},
-						MarkdownDescription: "Server name sent in TLS to the target. Removing it replaces the application.",
+						Optional:      true,
+						PlanModifiers: []planmodifier.String{requiresReplaceIfRemoved()},
+						MarkdownDescription: "Server name sent in TLS to the target. It cannot be cleared in place " +
+							"([zerorayhq/zeroray#190](https://github.com/zerorayhq/zeroray/issues/190)): removing it replaces the application.",
 					},
 					"request_timeout_seconds": schema.Int64Attribute{
 						Optional: true, Computed: true, Default: int64default.StaticInt64(60),

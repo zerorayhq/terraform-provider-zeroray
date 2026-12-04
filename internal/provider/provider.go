@@ -200,6 +200,10 @@ func (p *zerorayProvider) Resources(context.Context) []func() resource.Resource 
 		newPolicyResource,
 		newRayGroupResource,
 		newSettingsResource,
+		newWebhookEndpointResource,
+		newSiemDestinationResource,
+		newAdminRoleMappingResource,
+		newCertificateResource,
 	}
 }
 
@@ -210,6 +214,8 @@ func (p *zerorayProvider) DataSources(context.Context) []func() datasource.DataS
 		newRayGroupsDataSource,
 		newRaysDataSource,
 		newCurrentUserDataSource,
+		newIdentityProvidersDataSource,
+		newDataPlanesDataSource,
 	}
 }
 

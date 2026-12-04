@@ -123,8 +123,9 @@ func addAPIError(diags *diag.Diagnostics, summary, what string, err error) {
 	case http.StatusUnauthorized:
 		b.WriteString("The Admin API rejected the API token (HTTP 401). Check api_token and its expiry.\n\n")
 	case http.StatusForbidden:
-		fmt.Fprintf(&b, "The API token's role does not allow this operation on the %s (HTTP 403). Policies and policy "+
-			"assignments need a Policy Administrator token; most other resources need a System Administrator token.\n\n", what)
+		fmt.Fprintf(&b, "The API token's role does not allow this operation on the %s (HTTP 403). Policies, policy "+
+			"assignments and webhook endpoints need a Policy Administrator token; the other resources need a System "+
+			"Administrator token.\n\n", what)
 	}
 	if e.Problem != nil {
 		fmt.Fprintf(&b, "%s\nHTTP %d, problem type %s", e.Problem.Title, e.Status, e.Problem.Type)
