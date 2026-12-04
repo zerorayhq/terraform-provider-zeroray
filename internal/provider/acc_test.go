@@ -154,6 +154,83 @@ func TestAccApplication(t *testing.T) {
 	})
 }
 
+// TestAccApplicationCredentials creates an SSH application with stored
+// credentials and a write-only password, adds a private key with a new
+// version while the credentials block is absent from the configuration,
+// rotates the password, imports and destroys it. The plan must be empty
+// after every step, and password_set and private_key_set must follow the
+// secrets sent (FR-ADM-06, FR-ACC-06).
+func TestAccApplicationCredentials(t *testing.T) {
+	suffix := accSuffix()
+	cfg := func(remote, secrets string, version int) string {
+		return fmt.Sprintf(`
+provider "zeroray" {}
+
+resource "zeroray_ray_group" "ssh" {
+  name = "acc-ssh-%[1]s"
+}
+
+resource "zeroray_application" "ssh" {
+  name         = "Acceptance SSH %[1]s"
+  slug         = "acc-ssh-%[1]s"
+  protocol     = "ssh"
+  ray_group_id = zeroray_ray_group.ssh.id
+  target = {
+    host = "target-ssh"
+    port = 22
+  }
+  remote                 = %[2]s
+  %[3]s
+  credentials_wo_version = %[4]d
+}
+`, suffix, remote, secrets, version)
+	}
+	stored := `{
+    credentials = {
+      mode     = "stored"
+      username = "acc"
+    }
+  }`
+	const app = "zeroray_application.ssh"
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { accPreCheck(t) },
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(stored, `credentials_password_wo = "acc-pw-1-`+suffix+`"`, 1),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(app, "remote.credentials.mode", "stored"),
+					resource.TestCheckResourceAttr(app, "remote.credentials.username", "acc"),
+					resource.TestCheckResourceAttr(app, "remote.credentials.password_set", "true"),
+					resource.TestCheckResourceAttr(app, "remote.credentials.private_key_set", "false"),
+					resource.TestCheckNoResourceAttr(app, "credentials_password_wo"),
+				),
+			},
+			{
+				Config: cfg(`{ clipboard = true }`, `
+  credentials_private_key_pem_wo        = "-----BEGIN OPENSSH PRIVATE KEY-----\nacceptance\n-----END OPENSSH PRIVATE KEY-----\n"
+  credentials_private_key_passphrase_wo = "acc-phrase"
+`, 2),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(app, "remote.clipboard", "true"),
+					resource.TestCheckResourceAttr(app, "remote.credentials.mode", "stored"),
+					resource.TestCheckResourceAttr(app, "remote.credentials.password_set", "true"),
+					resource.TestCheckResourceAttr(app, "remote.credentials.private_key_set", "true"),
+					resource.TestCheckNoResourceAttr(app, "credentials_private_key_pem_wo"),
+				),
+			},
+			{
+				Config: cfg(stored, `credentials_password_wo = "acc-pw-3-`+suffix+`"`, 3),
+				Check:  resource.TestCheckResourceAttr(app, "remote.credentials.password_set", "true"),
+			},
+			{
+				ResourceName: app, ImportState: true, ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{"credentials_wo_version"},
+			},
+		},
+	})
+}
+
 func accPolicyConfig(suffix, appID, cidr string) string {
 	return accPolicyProvider + fmt.Sprintf(`
 resource "zeroray_policy" "web" {
