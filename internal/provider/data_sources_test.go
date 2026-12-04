@@ -122,3 +122,78 @@ data "zeroray_data_planes" "all" {}
 		},
 	})
 }
+
+// TestConfigurationDataSources reads webhook endpoints, SIEM destinations,
+// admin role mappings, certificates and the settings through their data
+// sources (ADR-0070 decision 5, FR-ADM-06).
+func TestConfigurationDataSources(t *testing.T) {
+	f := newFakeAPI(t)
+	base := fakeProviderConfig(f) + `
+resource "zeroray_webhook_endpoint" "edr" {
+  name                   = "EDR"
+  url                    = "https://edr.example.com/zeroray/verdict"
+  hmac_secret_wo         = "hmac-secret-0123456789abcdef0123456789"
+  hmac_secret_wo_version = 1
+}
+resource "zeroray_siem_destination" "soc" {
+  count   = 3
+  name    = "SOC ${count.index}"
+  host    = "syslog${count.index}.soc.example.com"
+  format  = "kv"
+  classes = count.index == 0 ? ["admin"] : null
+}
+resource "zeroray_identity_provider" "kc" {
+  display_name           = "Corporate login"
+  type                   = "keycloak"
+  issuer                 = "https://keycloak.example.com/realms/corp"
+  client_id              = "portal"
+  client_secret_wo       = "secret"
+  admin_client_id        = "admin"
+  admin_client_secret_wo = "admin-secret"
+}
+resource "zeroray_admin_role_mapping" "admins" {
+  idp_id   = zeroray_identity_provider.kc.id
+  group_id = "synced-admins"
+  role     = "Auditor"
+}
+resource "zeroray_certificate" "self" {
+  name      = "internal"
+  source    = "self_signed"
+  hostnames = ["internal.example.com"]
+}
+`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: base},
+			{
+				Config: base + `
+data "zeroray_webhook_endpoints" "all" {}
+data "zeroray_siem_destinations" "all" {}
+data "zeroray_admin_role_mappings" "kc" { idp_id = zeroray_identity_provider.kc.id }
+data "zeroray_certificates" "all" {}
+data "zeroray_settings" "current" {}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.zeroray_webhook_endpoints.all", "webhook_endpoints.#", "1"),
+					resource.TestCheckResourceAttrPair("data.zeroray_webhook_endpoints.all", "webhook_endpoints.0.id", "zeroray_webhook_endpoint.edr", "id"),
+					resource.TestCheckResourceAttr("data.zeroray_webhook_endpoints.all", "webhook_endpoints.0.hmac_secret_set", "true"),
+					resource.TestCheckResourceAttr("data.zeroray_webhook_endpoints.all", "webhook_endpoints.0.timeout_ms", "3000"),
+					resource.TestCheckResourceAttr("data.zeroray_siem_destinations.all", "siem_destinations.#", "3"),
+					resource.TestCheckTypeSetElemNestedAttrs("data.zeroray_siem_destinations.all", "siem_destinations.*",
+						map[string]string{"name": "SOC 0", "classes.0": "admin", "transport": "tcp_tls", "port": "6514"}),
+					resource.TestCheckResourceAttr("data.zeroray_admin_role_mappings.kc", "admin_role_mappings.#", "1"),
+					resource.TestCheckResourceAttr("data.zeroray_admin_role_mappings.kc", "admin_role_mappings.0.role", "Auditor"),
+					resource.TestCheckResourceAttr("data.zeroray_admin_role_mappings.kc", "admin_role_mappings.0.group_id", "synced-admins"),
+					resource.TestCheckResourceAttr("data.zeroray_certificates.all", "certificates.#", "1"),
+					resource.TestCheckResourceAttr("data.zeroray_certificates.all", "certificates.0.source", "self_signed"),
+					resource.TestCheckResourceAttr("data.zeroray_certificates.all", "certificates.0.hostnames.0", "internal.example.com"),
+					resource.TestCheckResourceAttr("data.zeroray_settings.current", "id", "settings"),
+					resource.TestCheckResourceAttr("data.zeroray_settings.current", "base_domain", "access.example.com"),
+					resource.TestCheckResourceAttr("data.zeroray_settings.current", "session_idle_timeout_seconds", "1800"),
+					resource.TestCheckResourceAttr("data.zeroray_settings.current", "break_glass_enabled", "false"),
+				),
+			},
+		},
+	})
+}

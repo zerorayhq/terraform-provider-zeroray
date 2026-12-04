@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"gopkg.in/yaml.v3"
 )
@@ -29,6 +30,25 @@ var mutableCollections = map[string]string{
 	"/siem-destinations":        "zeroray_siem_destination",
 	"/admin-role-mappings":      "zeroray_admin_role_mapping",
 	"/certificates":             "zeroray_certificate",
+}
+
+// collectionDataSources maps every collection that mutableCollections or
+// unmanagedCollections names to the data source that reads it, so that
+// configuration can refer to objects it does not manage (ADR-0070
+// decision 5, FR-ADM-06).
+var collectionDataSources = map[string]string{
+	"/identity-providers":       "zeroray_identity_providers",
+	"/applications":             "zeroray_applications",
+	"/applications/{id}/policy": "zeroray_applications", // policy_id of each application
+	"/policies":                 "zeroray_policies",
+	"/ray-groups":               "zeroray_ray_groups",
+	"/settings":                 "zeroray_settings",
+	"/webhook-endpoints":        "zeroray_webhook_endpoints",
+	"/siem-destinations":        "zeroray_siem_destinations",
+	"/admin-role-mappings":      "zeroray_admin_role_mappings",
+	"/certificates":             "zeroray_certificates",
+	"/rays":                     "zeroray_rays",
+	"/dataplanes":               "zeroray_data_planes",
 }
 
 // unmanagedCollections are mutable collections that the provider
@@ -53,7 +73,8 @@ var pendingCollections = map[string]string{
 // admin.yaml has a mutable resource (an operation with a required
 // If-Match) or a top-level collection with a create operation that is
 // neither managed by a provider resource nor named in the unmanaged or
-// pending lists (FR-ADM-06, FR-ADM-07, ADR-0070 decision 6).
+// pending lists, or when a managed or unmanaged collection has no data
+// source (FR-ADM-06, FR-ADM-07, ADR-0070 decisions 5 and 6).
 func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 	raw, err := os.ReadFile("../../api/openapi/admin.yaml")
 	if err != nil {
@@ -90,6 +111,30 @@ func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 		var resp resource.MetadataResponse
 		f().Metadata(context.Background(), resource.MetadataRequest{ProviderTypeName: "zeroray"}, &resp)
 		registered[resp.TypeName] = true
+	}
+	dataSources := map[string]bool{}
+	for _, f := range New("test")().DataSources(context.Background()) {
+		var resp datasource.MetadataResponse
+		f().Metadata(context.Background(), datasource.MetadataRequest{ProviderTypeName: "zeroray"}, &resp)
+		dataSources[resp.TypeName] = true
+	}
+	for _, list := range []map[string]string{mutableCollections, unmanagedCollections} {
+		for coll := range list {
+			name, ok := collectionDataSources[coll]
+			switch {
+			case !ok:
+				t.Errorf("%s has no data source in collectionDataSources", coll)
+			case !dataSources[name]:
+				t.Errorf("%s maps to data source %s, which the provider does not register", coll, name)
+			}
+		}
+	}
+	for coll := range collectionDataSources {
+		_, managed := mutableCollections[coll]
+		_, unmanaged := unmanagedCollections[coll]
+		if !managed && !unmanaged {
+			t.Errorf("collectionDataSources has %s, which is neither managed nor unmanaged", coll)
+		}
 	}
 	var missing []string
 	for coll := range found {

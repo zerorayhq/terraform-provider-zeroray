@@ -315,7 +315,9 @@ resource "zeroray_settings" "this" {
 }
 
 // TestAccDataSources reads every data source with the System
-// Administrator token (FR-ADM-06, FR-ADM-07).
+// Administrator token, except zeroray_webhook_endpoints, which needs the
+// Policy Administrator token and is read in TestAccWebhookEndpoint
+// (FR-ADM-06, FR-ADM-07).
 func TestAccDataSources(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { accPreCheck(t) },
@@ -331,6 +333,10 @@ data "zeroray_rays" "all" {}
 data "zeroray_current_user" "me" {}
 data "zeroray_identity_providers" "all" {}
 data "zeroray_data_planes" "all" {}
+data "zeroray_siem_destinations" "all" {}
+data "zeroray_admin_role_mappings" "all" {}
+data "zeroray_certificates" "all" {}
+data "zeroray_settings" "current" {}
 `,
 			Check: resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckResourceAttrSet("data.zeroray_applications.all", "applications.#"),
@@ -340,6 +346,12 @@ data "zeroray_data_planes" "all" {}
 				resource.TestCheckResourceAttr("data.zeroray_current_user.me", "type", "api_token"),
 				resource.TestCheckTypeSetElemAttr("data.zeroray_current_user.me", "roles.*", "System Administrator"),
 				resource.TestCheckResourceAttrSet("data.zeroray_identity_providers.all", "identity_providers.#"),
+				resource.TestCheckResourceAttrSet("data.zeroray_siem_destinations.all", "siem_destinations.#"),
+				resource.TestCheckResourceAttrSet("data.zeroray_admin_role_mappings.all", "admin_role_mappings.#"),
+				resource.TestCheckResourceAttrSet("data.zeroray_certificates.all", "certificates.#"),
+				resource.TestCheckResourceAttr("data.zeroray_settings.current", "id", "settings"),
+				resource.TestCheckResourceAttrSet("data.zeroray_settings.current", "base_domain"),
+				resource.TestCheckResourceAttrSet("data.zeroray_settings.current", "etag"),
 				// The k3d installation has joined data plane replicas.
 				resource.TestCheckResourceAttrWith("data.zeroray_data_planes.all", "data_planes.#", func(v string) error {
 					if v == "0" {
@@ -383,8 +395,15 @@ resource "zeroray_webhook_endpoint" "acc" {
 				),
 			},
 			{
-				Config: cfg(2, `timeout_ms = 5000`), ConfigVariables: accPolicyVariables(),
+				// The data source needs the Policy Administrator token too.
+				Config: cfg(2, `timeout_ms = 5000`) + `
+data "zeroray_webhook_endpoints" "all" {
+  depends_on = [zeroray_webhook_endpoint.acc]
+}
+`, ConfigVariables: accPolicyVariables(),
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckTypeSetElemNestedAttrs("data.zeroray_webhook_endpoints.all", "webhook_endpoints.*",
+						map[string]string{"name": "acc-" + suffix, "timeout_ms": "5000", "hmac_secret_set": "true"}),
 					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "timeout_ms", "5000"),
 					resource.TestCheckResourceAttr("zeroray_webhook_endpoint.acc", "default_ttl_seconds", "300"),
 				),

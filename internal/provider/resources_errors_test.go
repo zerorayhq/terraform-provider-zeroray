@@ -154,7 +154,7 @@ resource "zeroray_webhook_endpoint" "edr" {
 // in upper case) are rejected at plan time (FR-ADM-06).
 func TestValidatorsPreventInconsistentResults(t *testing.T) {
 	f := newFakeAPI(t)
-	cases := map[string]string{
+	cases := map[string]string{ //nolint:gosec // test configurations with dummy values
 		`resource "zeroray_ray_group" "x" {
   name        = "x"
   description = ""

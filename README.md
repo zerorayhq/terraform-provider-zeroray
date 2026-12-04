@@ -59,7 +59,10 @@ events to a SIEM and gates a policy on an external posture check.
 | `zeroray_certificate` | `/certificates` | sources `self_signed`, `upload` (`private_key_pem_wo` is write-only) and `acme` (phase 2) |
 
 Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`, `zeroray_current_user`,
-`zeroray_identity_providers` and `zeroray_data_planes` (phase 2).
+and from phase 2 `zeroray_identity_providers`, `zeroray_data_planes`, `zeroray_webhook_endpoints` (Policy
+Administrator), `zeroray_siem_destinations`, `zeroray_admin_role_mappings`, `zeroray_certificates` and
+`zeroray_settings`. Every collection the provider manages, or deliberately leaves unmanaged, has a data source, so a
+configuration can refer to objects it does not manage; `TestEveryMutableResourceHasAProviderResource` enforces this.
 
 ### Not managed as resources
 

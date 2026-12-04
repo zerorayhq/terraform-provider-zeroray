@@ -232,6 +232,11 @@ func (p *zerorayProvider) DataSources(context.Context) []func() datasource.DataS
 		newCurrentUserDataSource,
 		newIdentityProvidersDataSource,
 		newDataPlanesDataSource,
+		newWebhookEndpointsDataSource,
+		newSiemDestinationsDataSource,
+		newAdminRoleMappingsDataSource,
+		newCertificatesDataSource,
+		newSettingsDataSource,
 	}
 }
 
