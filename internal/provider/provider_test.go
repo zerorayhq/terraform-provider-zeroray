@@ -33,8 +33,11 @@ func TestMain(m *testing.M) {
 		_ = os.Setenv("TF_ACC_TERRAFORM_PATH", p)
 	}
 	if os.Getenv("TF_ACC_PROVIDER_HOST") == "" && strings.HasSuffix(os.Getenv("TF_ACC_TERRAFORM_PATH"), "tofu") {
-		// OpenTofu resolves the implied provider "zeroray" in its own registry.
+		// OpenTofu resolves source "zerorayhq/zeroray" in its own registry.
 		_ = os.Setenv("TF_ACC_PROVIDER_HOST", "registry.opentofu.org")
+	}
+	if os.Getenv("TF_ACC_PROVIDER_NAMESPACE") == "" {
+		_ = os.Setenv("TF_ACC_PROVIDER_NAMESPACE", "zerorayhq")
 	}
 	os.Exit(m.Run())
 }

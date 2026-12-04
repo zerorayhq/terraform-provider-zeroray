@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/config"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
@@ -363,6 +364,33 @@ provider "zeroray" {
 resource "zeroray_ray_group" "x" { name = "x" }
 `, f.URL()),
 			ExpectError: regexp.MustCompile(`(?s)rejected the API token.*Unauthenticated`),
+		}},
+	})
+}
+
+// TestExampleHTTPApplication applies examples/http-application, the
+// configuration the acceptance workflow applies on k3d, against the fake:
+// apply, an empty re-plan (checked after every step) and destroy
+// (FR-ADM-06, FR-ADM-07).
+func TestExampleHTTPApplication(t *testing.T) {
+	f := newFakeAPI(t)
+	vars := config.Variables{
+		"endpoint":     config.StringVariable(f.URL()),
+		"admin_token":  config.StringVariable(fakeToken),
+		"policy_token": config.StringVariable(fakeToken),
+		"name_suffix":  config.StringVariable("unit"),
+	}
+	resource.UnitTest(t, resource.TestCase{
+		CheckDestroy: checkDestroyed(f, "applications", "policies", "ray-groups"),
+		Steps: []resource.TestStep{{
+			ProtoV6ProviderFactories: testProviderFactories,
+			ConfigDirectory:          config.StaticDirectory("../../examples/http-application"),
+			ConfigVariables:          vars,
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("zeroray_application.web", "slug", "web-unit"),
+				resource.TestCheckResourceAttrPair("zeroray_application_policy.web", "policy_id", "zeroray_policy.web", "id"),
+				resource.TestCheckOutput("application_url", "https://web-unit.access.example.com"),
+			),
 		}},
 	})
 }
