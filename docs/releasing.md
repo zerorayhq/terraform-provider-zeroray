@@ -1,0 +1,159 @@
+# Releasing the ZeroRay provider
+
+Steps for a maintainer to publish a release to the OpenTofu registry and, optionally, the Terraform registry. Steps 1
+to 4 and 7 to 8 are done once; a later release needs only step 5 (tag) and step 6 (publish the draft).
+
+Run the commands from a clone of `zerorayhq/terraform-provider-zeroray` with `gh` (signed in as an owner of the
+`zerorayhq` organization), `git`, `jq` and `gpg` 2.2 or later.
+
+```sh
+REPO=zerorayhq/terraform-provider-zeroray
+```
+
+## What the release workflow does
+
+`.github/workflows/release.yml` runs when a tag `v*` is pushed:
+
+1. `ci.yml` (build, vet, lint, unit tests with OpenTofu and Terraform, generated-code check) and `acceptance.yml`
+   (ZeroRay on k3d, `TestAcc*`, the examples) run for the tagged commit.
+2. Only when both pass, the job `goreleaser` starts in the GitHub environment `release`, imports the key from the
+   environment secrets `GPG_PRIVATE_KEY` and `PASSPHRASE` and runs GoReleaser, which creates a **draft** GitHub release
+   with the assets both registries read:
+   - `terraform-provider-zeroray_<version>_<os>_<arch>.zip` for darwin, linux, freebsd and windows (amd64, arm64,
+     386 and arm where they apply), each with the binary `terraform-provider-zeroray_v<version>`, `LICENSE`,
+     `THIRD_PARTY_NOTICES.md` and `third_party_licenses/`;
+   - `terraform-provider-zeroray_<version>_SHA256SUMS`, the SHA-256 sums of the zips and the manifest;
+   - `terraform-provider-zeroray_<version>_SHA256SUMS.sig`, a binary detached GPG signature of the sums;
+   - `terraform-provider-zeroray_<version>_manifest.json`, a copy of `terraform-registry-manifest.json` (plugin
+     protocol version `6.0`).
+
+The registries ignore drafts, so nothing is public until step 6.
+
+## 1. Create the release key
+
+Use **RSA 4096**: the Terraform registry accepts only RSA and DSA keys; the OpenTofu registry accepts RSA and also
+ed25519, so one RSA key serves both. The OpenTofu registry warns about expired keys at submission, so give the key an
+expiry and extend it before it ends. Replace the name and address with the project's release identity (the OpenTofu
+registry prefers a key with an email address).
+
+```sh
+KEY_UID="ZeroRay releases <releases@example.com>"   # replace
+gpg --quick-generate-key "$KEY_UID" rsa4096 sign 3y  # asks for a passphrase
+FPR=$(gpg --list-secret-keys --with-colons "$KEY_UID" | awk -F: '$1 == "fpr" {print $10; exit}')
+echo "$FPR"
+gpg --armor --export "$FPR" > zeroray-release-key.asc             # public key, for the registries
+gpg --armor --export-secret-keys "$FPR" > zeroray-release-key.private.asc
+```
+
+Keep a backup of the private key and its passphrase in the project's password manager. A lost key means registering
+a new one.
+
+## 2. Create the environment `release` and store the key
+
+Only the job that signs releases can read the key. The environment accepts deployments from `v*` tags only and needs
+your approval for each release.
+
+```sh
+ME=$(gh api user --jq .id)
+gh api -X PUT "repos/$REPO/environments/release" --input - <<EOF
+{"reviewers": [{"type": "User", "id": $ME}],
+ "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+EOF
+gh api -X POST "repos/$REPO/environments/release/deployment-branch-policies" -f name='v*' -f type=tag
+
+gh secret set GPG_PRIVATE_KEY --env release --repo "$REPO" < zeroray-release-key.private.asc
+read -rsp 'Key passphrase: ' P; echo; printf '%s' "$P" | gh secret set PASSPHRASE --env release --repo "$REPO"; unset P
+shred -u zeroray-release-key.private.asc
+gh secret list --env release --repo "$REPO"   # GPG_PRIVATE_KEY and PASSPHRASE
+```
+
+## 3. Create `main` and make it the default branch
+
+After the pull request into `claude/project-thread-5y1ea2` is merged:
+
+```sh
+SHA=$(gh api "repos/$REPO/git/ref/heads/claude/project-thread-5y1ea2" --jq .object.sha)
+gh api -X POST "repos/$REPO/git/refs" -f ref=refs/heads/main -f sha="$SHA"
+gh api -X PATCH "repos/$REPO" -f default_branch=main \
+  -f description="OpenTofu and Terraform provider for ZeroRay, the self-hosted clientless zero-trust access gateway"
+gh api "repos/$REPO" --jq .default_branch   # main
+```
+
+Once `main` is the default branch, the `push: branches: ["claude/**"]` trigger in `.github/workflows/acceptance.yml`
+can be removed (`workflow_dispatch` then works from `main`).
+
+## 4. Make your organization membership public
+
+The OpenTofu registry accepts a signing key for `zerorayhq` only from a **public** member of the organization:
+
+```sh
+gh api -X PUT "orgs/zerorayhq/public_members/$(gh api user --jq .login)"
+```
+
+## 5. Tag the release
+
+```sh
+git fetch origin && git switch main && git pull --ff-only
+git tag -a v0.1.0 -m "v0.1.0"
+git push origin v0.1.0
+gh run list --repo "$REPO" --workflow release.yml --limit 1
+```
+
+The run takes up to about an hour (acceptance on k3d). When `CI` and `Acceptance` have passed, the job
+`Build, sign and draft the release` waits for your approval: open the run (`gh run view --web --repo "$REPO" <run id>`)
+and choose **Review deployments**, **release**, **Approve and deploy**.
+
+## 6. Check and publish the draft release
+
+```sh
+mkdir -p /tmp/zr-release && cd /tmp/zr-release
+gh release download v0.1.0 --repo "$REPO" --pattern '*SHA256SUMS*' --pattern '*manifest.json' --pattern '*linux_amd64.zip'
+gpg --verify terraform-provider-zeroray_0.1.0_SHA256SUMS.sig terraform-provider-zeroray_0.1.0_SHA256SUMS
+sha256sum --ignore-missing -c terraform-provider-zeroray_0.1.0_SHA256SUMS
+gh release view v0.1.0 --repo "$REPO" --json assets --jq '.assets[].name'   # 13 zips, SHA256SUMS, .sig, manifest
+gh release edit v0.1.0 --repo "$REPO" --draft=false --latest \
+  --notes "First release, for ZeroRay v0.1.0 (Admin API of zerorayhq/zeroray v0.1.0). See CHANGELOG.md."
+```
+
+## 7. Submit to the OpenTofu registry
+
+The OpenTofu registry takes submissions only through its GitHub issue forms in the browser, not through the API or
+`gh issue create`. Submit the key first, then the provider.
+
+1. **Signing key**: open <https://github.com/opentofu/registry/issues/new?template=provider_key.yml> and fill in
+   - Provider Namespace: `zerorayhq`
+   - Provider Name: `zeroray` (or leave it empty to use the key for every provider of the organization)
+   - tick "I have made my membership public" (step 4)
+   - Provider GPG Key: the content of `zeroray-release-key.asc`
+2. **Provider**: open <https://github.com/opentofu/registry/issues/new?template=provider.yml> and enter
+   - Provider Repository: `zerorayhq/terraform-provider-zeroray`
+
+A bot validates each issue and comments on it; the OpenTofu team then approves it. Later releases are picked up
+automatically. Check that the version is listed and installs signed:
+
+```sh
+curl -s https://registry.opentofu.org/v1/providers/zerorayhq/zeroray/versions | jq -r '.versions[].version'
+mkdir -p /tmp/zr-init && cd /tmp/zr-init && cat > main.tf <<'EOF'
+terraform {
+  required_providers {
+    zeroray = { source = "zerorayhq/zeroray", version = "0.1.0" }
+  }
+}
+EOF
+tofu init   # must say "Signed by" the key, not "Unauthenticated"
+```
+
+## 8. Optional: publish to the Terraform registry
+
+1. Sign in at <https://registry.terraform.io> with GitHub and grant the Terraform Registry GitHub app access to the
+   `zerorayhq` organization.
+2. **User Settings**, **Signing Keys**: choose the namespace `zerorayhq` and paste `zeroray-release-key.asc`.
+3. **Publish**, **Provider**: choose `zerorayhq/terraform-provider-zeroray`. The registry imports the published
+   release and adds a webhook for later releases.
+
+Check with Terraform 1.11 or later: the same `main.tf` as above and `terraform init`.
+
+## After the first release
+
+- Update the status line in `README.md` and move the `Unreleased` entries of `CHANGELOG.md` under the version.
+- State the supported ZeroRay versions in the release notes and in `README.md`, "Compatibility".

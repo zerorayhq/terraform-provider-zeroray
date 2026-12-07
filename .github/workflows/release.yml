@@ -6,11 +6,12 @@
 # lint, the generated-code check (ci.yml) and the acceptance tests on k3d
 # (acceptance.yml) pass for the tagged commit. The signing job runs in the
 # GitHub environment `release`, which holds the two secrets the owner
-# provides (README.md, "Releasing"); without them the job fails before
+# provides (docs/releasing.md); without them the job fails before
 # building anything:
 #   GPG_PRIVATE_KEY  ASCII-armored private release key
-#   GPG_PASSPHRASE   its passphrase
-# The release is created as a draft for review before it is published.
+#   PASSPHRASE       its passphrase
+# The release is created as a draft; the registries see it only after a
+# maintainer publishes it (docs/releasing.md).
 # Third-party actions are pinned by commit SHA.
 name: Release
 
@@ -37,7 +38,7 @@ jobs:
     timeout-minutes: 30
     # The release key exists only in this environment. The owner should
     # protect it with required reviewers and restrict it to v* tags
-    # (README.md, "Releasing").
+    # (docs/releasing.md).
     environment: release
     permissions:
       contents: write
@@ -52,13 +53,13 @@ jobs:
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
-          [ -n "$GPG_PRIVATE_KEY" ] || { echo "::error::the secret GPG_PRIVATE_KEY of the environment release is not set (see Releasing in README.md)"; exit 1; }
+          [ -n "$GPG_PRIVATE_KEY" ] || { echo "::error::the secret GPG_PRIVATE_KEY of the environment release is not set (see docs/releasing.md)"; exit 1; }
       - name: Import release key
         id: gpg
         uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
         with:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          passphrase: ${{ secrets.PASSPHRASE }}
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
