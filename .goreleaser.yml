@@ -6,7 +6,7 @@
 # release key (GPG) and the registry manifest. Every archive carries the
 # third-party notice of ADR-0070 decision 3 (zerorayhq/zeroray) with the
 # licence and NOTICE files of the modules linked into that platform's
-# binary. See README.md, "Releasing".
+# binary. See docs/releasing.md.
 version: 2
 
 before:
@@ -65,6 +65,8 @@ signs:
       - "${artifact}"
 
 release:
+  # Tags such as v0.2.0-rc.1 create pre-releases.
+  prerelease: auto
   extra_files:
     - glob: terraform-registry-manifest.json
       name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"

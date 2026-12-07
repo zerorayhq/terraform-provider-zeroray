@@ -23,7 +23,11 @@ dir="$root/api/openapi"
 if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
   commit=$ref
 else
-  commit=$(git ls-remote "https://github.com/$REPO.git" "$ref" "refs/tags/$ref^{}" | awk 'NR==1 {print $1}')
+  # An annotated tag lists the tag object and its peeled commit (^{}); take
+  # the commit.
+  refs=$(git ls-remote "https://github.com/$REPO.git" "$ref" "refs/tags/$ref^{}")
+  commit=$(awk '$2 ~ /\^\{\}$/ {print $1; exit}' <<<"$refs")
+  [ -n "$commit" ] || commit=$(awk 'NR==1 {print $1}' <<<"$refs")
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "cannot resolve $ref in $REPO" >&2; exit 1; }
 fi
 
@@ -41,7 +45,9 @@ cat > "$dir/SOURCE" <<SRC
 # Pinned source of admin.yaml and LICENSE in this directory.
 # Written by scripts/refresh-admin-api.sh; do not edit by hand.
 # The acceptance workflow installs ZeroRay from the same commit.
+# ref is the tag, branch or commit the script was given.
 repository=$REPO
+ref=$ref
 commit=$commit
 SRC
 echo "api/openapi now at $REPO@$commit; regenerating the client" >&2

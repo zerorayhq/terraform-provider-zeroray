@@ -1,9 +1,37 @@
 # Changelog
 
-All notable changes to the ZeroRay provider. The provider has not been released yet; entries collect under
-"Unreleased" until the first release.
+All notable changes to the ZeroRay provider. Entries collect under "Unreleased" until a release.
 
 ## Unreleased
+
+First release, **v0.1.0**, for ZeroRay v0.1.0.
+
+### Added
+
+- **Ephemeral resources for one-time secrets** (ADR-0070, owner decision 2026-12-07; FR-ADM-06,
+  FR-ADM-07): `zeroray_api_token` and `zeroray_enrollment_token` (ray enrollment and data plane join tokens) create
+  a token in every plan and apply that uses them and return its secret only as an ephemeral value, never in plan or
+  state. They revoke the token when the run ends (`revoke_on_close`, default `true`); a ray token already used by a
+  ray is left as it is. `ttl` is required and bounds the token's life (API tokens 5m to 8700h, a margin below the
+  API's 365 days for clock skew; ray tokens up to 24h; data plane tokens up to 8760h). A failed revocation is a
+  warning, and the token stays valid until `ttl` ends, so keep `ttl` short, above all for System Administrator
+  tokens. Needs OpenTofu or Terraform 1.11 or later.
+- `examples/ephemeral-tokens`: policies managed with a Policy Administrator token that exists only during the run;
+  the acceptance workflow applies it and checks that no token is left in the state or in ZeroRay.
+- `docs/releasing.md`: the maintainer steps for the first release and the registries.
+
+### Admin API contract of ZeroRay v0.1.0
+
+`api/openapi/` is vendored from zerorayhq/zeroray tag `v0.1.0` (`7fa66cc66a20a40b6cab8be6d8db5bd16346b651`). The
+document is identical to the previously pinned `a192c56`, so the generated client is unchanged; the acceptance
+workflow installs the v0.1.0 release. `scripts/refresh-admin-api.sh` records the ref in `api/openapi/SOURCE` and
+resolves annotated tags to their commit.
+
+### Release
+
+- The release workflow reads the key passphrase from the environment secret `PASSPHRASE` (was `GPG_PASSPHRASE`)
+  and stops before building when either secret is missing; its actions are pinned by commit SHA.
+- Pre-release tags (for example `v0.2.0-rc.1`) create pre-releases.
 
 ### Admin API contract of zerorayhq/zeroray a192c56 (ADR-0075)
 

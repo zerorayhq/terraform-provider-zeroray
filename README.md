@@ -4,26 +4,19 @@ Manages [ZeroRay](https://github.com/zerorayhq/zeroray), the self-hosted, client
 code. The provider talks to ZeroRay only through the public Admin API (`/api/admin/v1`, IF-1) with an API token
 (requirements FR-ADM-06 and FR-ADM-07, ADR-0070 of the ZeroRay repository).
 
-Status: **phase 2** of [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160). Not yet published to
-a registry.
+Status: ready for the first release, **v0.1.0** ([zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160)).
+Until it is published in the registries, build it from source (`make install`).
 
-## Requirements
-
-- OpenTofu 1.11 or later (or Terraform 1.11 or later): secrets are write-only attributes.
-- A ZeroRay version whose Admin API matches `api/openapi/admin.yaml` (the commit is recorded in
-  `api/openapi/SOURCE`).
-- API tokens created in the admin UI or with `POST /api/admin/v1/api-tokens`. Section 5.9 of the ZeroRay specification
-  separates the roles: a **System Administrator** token manages applications, ray groups, identity providers, settings,
-  certificates, SIEM destinations and admin role mappings; a **Policy Administrator** token manages policies, policy
-  assignments and webhook endpoints. A configuration that manages both uses two provider configurations (`alias`), as
-  `examples/http-application` and `examples/siem-and-webhook` do.
-
-## Usage
+## Install
 
 ```hcl
 terraform {
+  required_version = ">= 1.11"
   required_providers {
-    zeroray = { source = "zerorayhq/zeroray" }
+    zeroray = {
+      source  = "zerorayhq/zeroray"
+      version = "~> 0.1.0"
+    }
   }
 }
 
@@ -33,6 +26,33 @@ provider "zeroray" {
 }
 ```
 
+`tofu init` installs it from `registry.opentofu.org`, `terraform init` from `registry.terraform.io`.
+
+## Compatibility
+
+| Provider | ZeroRay | OpenTofu | Terraform |
+|---|---|---|---|
+| 0.1.x | v0.1.0 (Admin API `/api/admin/v1` of zerorayhq/zeroray v0.1.0) | 1.11 or later | 1.11 or later |
+
+The provider is generated from and tested against the Admin API description of the ZeroRay release recorded in
+`api/openapi/SOURCE`; the acceptance tests install exactly that release on k3d. CI runs the unit tests with OpenTofu
+1.13 and Terraform 1.11, the acceptance tests and examples with OpenTofu.
+
+## Requirements
+
+- OpenTofu 1.11 or later (or Terraform 1.11 or later): secrets are write-only attributes, and API and enrollment
+  tokens are ephemeral resources.
+- ZeroRay v0.1.0, whose Admin API matches `api/openapi/admin.yaml` (the release and commit are recorded in
+  `api/openapi/SOURCE`).
+- API tokens created in the admin UI or with `POST /api/admin/v1/api-tokens`. Section 5.9 of the ZeroRay specification
+  separates the roles: a **System Administrator** token manages applications, ray groups, identity providers, settings,
+  certificates, SIEM destinations and admin role mappings; a **Policy Administrator** token manages policies, policy
+  assignments and webhook endpoints. A configuration that manages both uses two provider configurations (`alias`), as
+  `examples/http-application` and `examples/siem-and-webhook` do; `examples/ephemeral-tokens` creates the Policy
+  Administrator token for each run with the `zeroray_api_token` ephemeral resource instead.
+
+## Usage
+
 Provider arguments: `endpoint`, `api_token` (sensitive), `ca_bundle_pem` or `ca_bundle_file` (`ZERORAY_CA_FILE`) for a
 private CA, `insecure_skip_verify` (`ZERORAY_INSECURE_SKIP_VERIFY`, tests only) and `request_timeout_seconds`. The
 endpoint must use https; a plain `http://` endpoint would send the API token unencrypted and is rejected unless
@@ -41,7 +61,9 @@ endpoint must use https; a plain `http://` endpoint would send the API token une
 Documentation for every resource and data source is in [`docs/`](docs/), generated from the schema and the examples in
 [`examples/`](examples/). [`examples/http-application`](examples/http-application/main.tf) publishes an HTTP
 application with a policy end to end; [`examples/siem-and-webhook`](examples/siem-and-webhook/main.tf) exports audit
-events to a SIEM and gates a policy on an external posture check.
+events to a SIEM and gates a policy on an external posture check;
+[`examples/ephemeral-tokens`](examples/ephemeral-tokens/main.tf) manages policies with a Policy Administrator token
+that exists only while a plan or apply runs.
 
 ### Resources
 
@@ -58,6 +80,26 @@ events to a SIEM and gates a policy on an external posture check.
 | `zeroray_admin_role_mapping` | `/admin-role-mappings` | the last System Administrator mapping cannot be removed while break-glass is off (phase 2) |
 | `zeroray_certificate` | `/certificates` | sources `self_signed`, `upload` (`private_key_pem_wo` is write-only) and `acme` (phase 2) |
 
+### Ephemeral resources
+
+API tokens and enrollment tokens are create-only objects whose secret the Admin API returns once. They are
+**ephemeral resources** (OpenTofu or Terraform 1.11 or later), so the secret is never written to plan or state:
+
+| Ephemeral resource | Admin API | Notes |
+|---|---|---|
+| `zeroray_api_token` | `POST /api-tokens`, `DELETE /api-tokens/{id}` | for example a Policy Administrator token for a second provider configuration |
+| `zeroray_enrollment_token` | `POST /enrollment-tokens`, `DELETE /enrollment-tokens/{id}` | ray enrollment (`kind = "ray"`, needs `ray_group_id`) or data plane join (`kind = "dataplane"`) token |
+
+OpenTofu opens an ephemeral resource in every plan and apply that uses it, so **each run creates a new token**. When
+the run ends, the provider revokes it (`revoke_on_close`, default `true`): an API token is deleted, an enrollment
+token turns `revoked`; a ray token that a ray already used cannot be revoked and is left as it is. `ttl` (required)
+bounds the token's life in every case: **keep it as short as the run needs, for example `1h`, above all for System
+Administrator tokens**. API tokens allow at most 8700h, a margin below the API's 365 days for clock skew; with `revoke_on_close = false`, for a token that a system uses
+after the run, the token stays valid until `ttl` ends, including the unused ones that plans create. Pass the token
+only to provider configurations, write-only attributes (`*_wo`) or other ephemeral contexts. If revocation fails
+(network error, expired or narrower provider token), the run shows a **warning**, not an error, with the token's ID;
+the token then stays valid until `ttl` ends, so revoke it in the admin UI.
+
 Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`, `zeroray_current_user`,
 and from phase 2 `zeroray_identity_providers`, `zeroray_data_planes`, `zeroray_webhook_endpoints` (Policy
 Administrator), `zeroray_siem_destinations`, `zeroray_admin_role_mappings`, `zeroray_certificates` and
@@ -73,9 +115,8 @@ not managed:
   The API can only rename a ray or change its description, and delete it after it was revoked (409 otherwise). A
   resource could therefore neither create nor destroy the object it manages: it would adopt an existing ray on
   create and on destroy either forget it or revoke it, both surprising for `tofu destroy`. Renaming a ray is an
-  operational change, not configuration. Read rays with the `zeroray_rays` data source. This can be revisited
-  together with the enrollment token decision below, since an enrolled ray is also what an acceptance test of such a
-  resource would need.
+  operational change, not configuration. Read rays with the `zeroray_rays` data source; create the token a ray
+  enrolls with through the `zeroray_enrollment_token` ephemeral resource.
 - **Data planes** (`/dataplanes`): replicas join with a data plane join token; the API has no update operation, only
   revoke and delete of a revoked or expired replica. Read them with the `zeroray_data_planes` data source.
 
@@ -140,8 +181,8 @@ make docs test
 ```
 
 `TestEveryMutableResourceHasAProviderResource` fails when `admin.yaml` has a mutable resource (an operation with a
-required `If-Match`) or a top-level collection with a create operation that neither a provider resource, the list of
-collections not managed as resources nor the list of pending decisions covers.
+required `If-Match`) or a top-level collection with a create operation that neither a provider resource, an ephemeral
+resource, the list of collections not managed as resources nor the list of pending decisions covers.
 
 ### Acceptance tests
 
@@ -157,16 +198,18 @@ collections not managed as resources nor the list of pending decisions covers.
 The workflow `.github/workflows/acceptance.yml` does this on every pull request and on demand: it checks out
 zerorayhq/zeroray at the commit in `api/openapi/SOURCE` (or the `zeroray_ref` input), installs it on k3d with
 `deploy/ci/k3d-install.sh`, creates the two API tokens with the installation's break-glass token, runs the acceptance
-tests and applies `examples/http-application` and `examples/siem-and-webhook` with OpenTofu: `tofu apply`, a re-plan
-that must be empty, and `tofu destroy`; for the second it also checks that the write-only HMAC secret is not in the
-state.
+tests and applies `examples/http-application`, `examples/siem-and-webhook` and `examples/ephemeral-tokens` with
+OpenTofu: `tofu apply`, a re-plan that must be empty, and `tofu destroy`; it also checks that the write-only HMAC
+secret and the ephemeral API token are not in the state and that no ephemeral token is left in ZeroRay.
 
 ## Releasing
 
 `.github/workflows/release.yml` runs on tags `v*`. It first runs the CI workflow (build, vet, lint, unit tests with
 OpenTofu and Terraform, generated-code check) and the acceptance workflow on k3d for the tagged commit; only when both
-pass does it build the release with GoReleaser for the platforms both registries list: zip archives, a `SHA256SUMS`
-file signed with the project's release key and the registry manifest. The release is created as a draft.
+pass does it build the release with GoReleaser in the GitHub environment `release` (secrets `GPG_PRIVATE_KEY` and
+`PASSPHRASE`): zip archives per platform, a `SHA256SUMS` file with a detached GPG signature (`SHA256SUMS.sig`) and
+the registry manifest (protocol version 6.0). The release is created as a draft. The maintainer steps (release key,
+environment, `main`, tag, OpenTofu and Terraform registries) are in [`docs/releasing.md`](docs/releasing.md).
 
 Every archive carries `LICENSE`, `THIRD_PARTY_NOTICES.md` and `third_party_licenses/` for its platform (the set of
 linked modules differs, for example `golang.org/x/sys` code for Windows): the licence and NOTICE files of every linked
@@ -178,31 +221,15 @@ the archives locally run `goreleaser release --snapshot --clean --skip=sign,publ
 Third-party actions are pinned by commit SHA, the GoReleaser version is pinned, and downloaded tools (k3d, Terraform)
 are checked against pinned SHA-256 sums.
 
-The signing job runs in the GitHub environment **`release`**, which **the owner creates and protects**; it is not set
-up yet, and the job fails without it:
-
-- add required reviewers to the environment, so that a person approves every release before the key is used, and
-  limit its deployment branches and tags to `v*`;
-- store two environment secrets there (not repository secrets): `GPG_PRIVATE_KEY`, the ASCII-armored private release
-  key (RSA or DSA, as the registries require), and `GPG_PASSPHRASE`, its passphrase.
-
-The public key must be registered with the OpenTofu registry and the Terraform registry before the first release is
-published there.
-
 ## Open items
 
 Tracked in [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160):
 
-- **One-time secrets: owner decision pending.** API tokens (`/api-tokens`) and enrollment tokens (`/enrollment-tokens`,
-  ray enrollment and data plane join tokens) are create-only objects whose secret the API returns once. ADR-0070
-  leaves open whether they become resources (secret as a sensitive value in state) or ephemeral resources; the
-  provider does not manage them until the owner decides. The coverage test lists them as pending.
 - **Temporary grants** (`/temporary-grants`: list, read and revoke only): a data source could list them; revoking is an
   action, not configuration.
 - **Single-object data sources** for every resource (by ID or name).
-- **Publishing:** the release key (`GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`) is not set yet; register it with the OpenTofu
-  and Terraform registries, publish there and state the supported ZeroRay versions per release. The repository has no
-  `main` branch yet.
+- **Publishing:** the release key (`GPG_PRIVATE_KEY`, `PASSPHRASE` in the environment `release`), the `main` branch,
+  the tag and the registry submissions are maintainer steps ([`docs/releasing.md`](docs/releasing.md)).
 - **Traceability:** attach the `go test -json` events of the acceptance run to releases for the ZeroRay traceability
   report.
 
