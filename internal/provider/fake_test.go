@@ -52,6 +52,14 @@ type fakeAPI struct {
 	// "<collection>/<id>" (or "settings") -> bodies in order.
 	patches  map[string][]map[string]any
 	pageSize int
+	// tokens holds API tokens and enrollment tokens (fake_tokens_test.go):
+	// "<collection>/<id>" -> object, with the secret under "token".
+	tokens map[string]map[string]any
+	// tokenLog records "create <collection>/<id>" and "revoke <collection>/<id>".
+	tokenLog []string
+	// useOnCreate marks every enrollment token as used right after the
+	// create response, as if a ray had enrolled with it.
+	useOnCreate bool
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -65,6 +73,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		staleNext:    map[string]bool{},
 		garbleCreate: map[string]bool{},
 		patches:      map[string][]map[string]any{},
+		tokens:       map[string]map[string]any{},
 		pageSize:     2, // small pages so list data sources must follow next_cursor
 		settings: map[string]any{
 			"base_domain": "access.example.com",
@@ -193,6 +202,8 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			"display_name": "tofu", "email": nil, "idp_id": nil, "roles": []string{"System Administrator"}, "csrf_token": nil})
 	case p == "settings":
 		f.serveSettings(w, r)
+	case parts[0] == "api-tokens" || parts[0] == "enrollment-tokens":
+		f.serveTokens(w, r, parts)
 	case len(parts) == 1:
 		f.serveCollection(w, r, parts[0])
 	case len(parts) == 2:

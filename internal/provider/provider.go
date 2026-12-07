@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
@@ -38,7 +39,10 @@ const (
 // adminAPIPath is the base path of the Admin API (servers in admin.yaml).
 const adminAPIPath = "/api/admin/v1"
 
-var _ provider.Provider = (*zerorayProvider)(nil)
+var (
+	_ provider.Provider                       = (*zerorayProvider)(nil)
+	_ provider.ProviderWithEphemeralResources = (*zerorayProvider)(nil)
+)
 
 type zerorayProvider struct {
 	version string
@@ -206,6 +210,7 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 	}
 	resp.ResourceData = c
 	resp.DataSourceData = c
+	resp.EphemeralResourceData = c
 }
 
 func (p *zerorayProvider) Resources(context.Context) []func() resource.Resource {
@@ -220,6 +225,15 @@ func (p *zerorayProvider) Resources(context.Context) []func() resource.Resource 
 		newSiemDestinationResource,
 		newAdminRoleMappingResource,
 		newCertificateResource,
+	}
+}
+
+// EphemeralResources are the one-time-secret objects: their secret is
+// returned only by create and must never be stored in state (ADR-0070).
+func (p *zerorayProvider) EphemeralResources(context.Context) []func() ephemeral.EphemeralResource {
+	return []func() ephemeral.EphemeralResource{
+		newAPITokenEphemeral,
+		newEnrollmentTokenEphemeral,
 	}
 }
 

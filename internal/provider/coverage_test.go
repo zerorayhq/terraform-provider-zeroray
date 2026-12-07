@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
+	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"gopkg.in/yaml.v3"
 )
@@ -62,18 +64,24 @@ var unmanagedCollections = map[string]string{
 		"revocation (data source zeroray_data_planes)",
 }
 
+// ephemeralCollections maps the create-only collections whose secret the
+// Admin API returns once to the ephemeral resource that creates them; the
+// secret never enters plan or state (ADR-0070 open question, decided for
+// ephemeral resources).
+var ephemeralCollections = map[string]string{ // #nosec G101 -- collection and type names, not credentials
+	"/api-tokens":        "zeroray_api_token",
+	"/enrollment-tokens": "zeroray_enrollment_token",
+}
+
 // pendingCollections are collections that wait for an owner decision
 // before the provider manages them; the README lists them as open.
-var pendingCollections = map[string]string{
-	"/api-tokens":        "one-time secret returned only by create: resource or ephemeral resource (ADR-0070 open question)",
-	"/enrollment-tokens": "one-time secret returned only by create: resource or ephemeral resource (ADR-0070 open question)",
-}
+var pendingCollections = map[string]string{}
 
 // TestEveryMutableResourceHasAProviderResource fails when the vendored
 // admin.yaml has a mutable resource (an operation with a required
 // If-Match) or a top-level collection with a create operation that is
-// neither managed by a provider resource nor named in the unmanaged or
-// pending lists, or when a managed or unmanaged collection has no data
+// neither managed by a provider resource or ephemeral resource nor named in
+// the unmanaged or pending lists, or when a managed or unmanaged collection has no data
 // source (FR-ADM-06, FR-ADM-07, ADR-0070 decisions 5 and 6).
 func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 	raw, err := os.ReadFile("../../api/openapi/admin.yaml")
@@ -112,6 +120,25 @@ func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 		f().Metadata(context.Background(), resource.MetadataRequest{ProviderTypeName: "zeroray"}, &resp)
 		registered[resp.TypeName] = true
 	}
+	ephemerals := map[string]bool{}
+	for _, f := range New("test")().(provider.ProviderWithEphemeralResources).EphemeralResources(context.Background()) {
+		var resp ephemeral.MetadataResponse
+		f().Metadata(context.Background(), ephemeral.MetadataRequest{ProviderTypeName: "zeroray"}, &resp)
+		ephemerals[resp.TypeName] = true
+	}
+	for coll, name := range ephemeralCollections {
+		_, unmanaged := unmanagedCollections[coll]
+		_, pending := pendingCollections[coll]
+		if unmanaged || pending {
+			t.Errorf("%s is both an ephemeral resource and listed as unmanaged or pending", coll)
+		}
+		if !ephemerals[name] {
+			t.Errorf("%s maps to ephemeral resource %s, which the provider does not register", coll, name)
+		}
+		if !found[coll] {
+			t.Errorf("%s is mapped to an ephemeral resource but is not a creatable collection in admin.yaml", coll)
+		}
+	}
 	dataSources := map[string]bool{}
 	for _, f := range New("test")().DataSources(context.Background()) {
 		var resp datasource.MetadataResponse
@@ -146,20 +173,21 @@ func TestEveryMutableResourceHasAProviderResource(t *testing.T) {
 		}
 		_, unmanaged := unmanagedCollections[coll]
 		_, pending := pendingCollections[coll]
-		if !unmanaged && !pending {
+		_, eph := ephemeralCollections[coll]
+		if !unmanaged && !pending && !eph {
 			missing = append(missing, coll)
 		}
 	}
 	sort.Strings(missing)
 	if len(missing) > 0 {
-		t.Errorf("admin.yaml has mutable or creatable collections without a provider resource, an unmanaged or a pending entry: %s", strings.Join(missing, ", "))
+		t.Errorf("admin.yaml has mutable or creatable collections without a provider resource, an ephemeral resource, an unmanaged or a pending entry: %s", strings.Join(missing, ", "))
 	}
 	for coll := range mutableCollections {
 		if !found[coll] {
 			t.Errorf("%s is mapped to a provider resource but is not a mutable resource in admin.yaml", coll)
 		}
 	}
-	for _, list := range []map[string]string{unmanagedCollections, pendingCollections} {
+	for _, list := range []map[string]string{unmanagedCollections, pendingCollections, ephemeralCollections} {
 		for coll := range list {
 			if !found[coll] {
 				t.Errorf("entry %s is not a mutable or creatable collection in admin.yaml any more; remove it", coll)

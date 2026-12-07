@@ -5,8 +5,8 @@
 # ZeroRay from the commit pinned in api/openapi/SOURCE with that commit's
 # deploy/ci/k3d-install.sh (as its own end-to-end workflow does), creates
 # API tokens through the Admin API, runs the acceptance tests and applies
-# examples/http-application and examples/siem-and-webhook with OpenTofu:
-# apply, an empty re-plan, destroy.
+# examples/http-application, examples/siem-and-webhook and
+# examples/ephemeral-tokens with OpenTofu: apply, an empty re-plan, destroy.
 name: Acceptance on k3d
 
 on:
@@ -138,7 +138,8 @@ jobs:
           TF_ACC=1 go test -count=1 -timeout 30m -run '^TestAcc' -json ./internal/provider/ > bin/go-test-acc.json || rc=$?
           jq -rj 'select(.Action == "output") | .Output' bin/go-test-acc.json | tail -200
           for t in TestAccApplication TestAccApplicationCredentials TestAccPolicyAssignment TestAccIdentityProvider TestAccSettings TestAccDataSources \
-            TestAccWebhookEndpoint TestAccSiemDestination TestAccAdminRoleMapping TestAccCertificate; do
+            TestAccWebhookEndpoint TestAccSiemDestination TestAccAdminRoleMapping TestAccCertificate \
+            TestAccAPIToken TestAccEnrollmentToken; do
             jq -e -s --arg t "$t" 'any(.[]; .Test == $t and .Action == "pass")' bin/go-test-acc.json >/dev/null \
               || { echo "::error::$t did not pass"; rc=${rc:-1}; }
           done
@@ -206,6 +207,38 @@ jobs:
             [ "$left" = 0 ] || { echo "::error::$left $coll left after destroy"; exit 1; }
           done
           echo "Example siem-and-webhook: apply, empty re-plan and destroy passed" >> "$GITHUB_STEP_SUMMARY"
+      # The Policy Administrator token of this example is an ephemeral
+      # resource: every run creates one and revokes it on close. Neither the
+      # state nor ZeroRay may keep one afterwards (ADR-0070).
+      - name: Example ephemeral-tokens (apply, empty re-plan, destroy)
+        run: |
+          export TF_CLI_CONFIG_FILE="$RUNNER_TEMP/tofurc" TF_IN_AUTOMATION=1
+          suffix="ci-$GITHUB_RUN_ID"
+          export TF_VAR_endpoint="$ZERORAY_ENDPOINT" TF_VAR_admin_token="$ZERORAY_API_TOKEN" \
+            TF_VAR_ca_bundle_file="$ZERORAY_CA_FILE" TF_VAR_name_suffix="$suffix"
+          left_tokens() {
+            curl -sS --fail-with-body --cacert "$ZERORAY_CA_FILE" -H "Authorization: Bearer $ZERORAY_API_TOKEN" \
+              "$ZERORAY_ENDPOINT/api-tokens?limit=200" | jq --arg n "tofu-policy-$suffix" '[.items[] | select(.name == $n)] | length'
+          }
+          cd examples/ephemeral-tokens
+          tofu apply -auto-approve -input=false
+          rc=0
+          tofu plan -detailed-exitcode -input=false || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error::the re-plan after apply is not empty (exit code $rc)"
+            tofu destroy -auto-approve -input=false || true
+            exit 1
+          fi
+          if grep -q 'osat_' terraform.tfstate; then
+            echo "::error::an API token was stored in the state"
+            tofu destroy -auto-approve -input=false || true
+            exit 1
+          fi
+          [ "$(left_tokens)" = 0 ] || { echo "::error::an ephemeral API token was not revoked on close"; exit 1; }
+          tofu destroy -auto-approve -input=false
+          [ "$(tofu state list | wc -l)" = 0 ] || { echo "::error::state not empty after destroy"; tofu state list; exit 1; }
+          [ "$(left_tokens)" = 0 ] || { echo "::error::an ephemeral API token was not revoked after destroy"; exit 1; }
+          echo "Example ephemeral-tokens: apply, empty re-plan, destroy, no token in state or ZeroRay" >> "$GITHUB_STEP_SUMMARY"
       - name: Diagnostics
         if: failure()
         working-directory: zeroray

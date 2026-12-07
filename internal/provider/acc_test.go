@@ -81,6 +81,12 @@ func accSuffix() string {
 // Policy Administrator test needs but cannot create.
 func accAdminClient(t *testing.T) *client {
 	t.Helper()
+	return accClientFor(t, os.Getenv(EnvAPIToken))
+}
+
+// accClientFor is a client of the installation under test with token.
+func accClientFor(t *testing.T, token string) *client {
+	t.Helper()
 	base, err := normalizeEndpoint(os.Getenv(EnvEndpoint), false)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +101,7 @@ func accAdminClient(t *testing.T) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := newClient(base, os.Getenv(EnvAPIToken), "terraform-provider-zeroray/acc", hc)
+	c, err := newClient(base, token, "terraform-provider-zeroray/acc", hc)
 	if err != nil {
 		t.Fatal(err)
 	}
