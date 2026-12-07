@@ -6,6 +6,7 @@ package provider
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -38,8 +39,12 @@ func (f *fakeAPI) serveTokens(w http.ResponseWriter, r *http.Request, parts []st
 			delete(v, "token")
 			writeJSON(w, http.StatusOK, v)
 		case http.MethodDelete:
+			if fail, ok := f.failDelete[coll]; ok {
+				problemWithCode(w, fail.status, fail.code, "injected failure")
+				return
+			}
 			if coll == "enrollment-tokens" && o["state"] == "used" {
-				problem(w, http.StatusConflict, "token-used", "Conflict", "token_used: a used ray token cannot be revoked")
+				problemWithCode(w, http.StatusConflict, "token_used", "a used ray token cannot be revoked")
 				return
 			}
 			f.tokenLog = append(f.tokenLog, "revoke "+key)
@@ -127,7 +132,30 @@ func (f *fakeAPI) createToken(w http.ResponseWriter, coll string, body map[strin
 	f.tokens[key] = o
 	f.tokenLog = append(f.tokenLog, "create "+key)
 	w.Header().Set("Location", "/api/admin/v1/"+key)
+	if f.garbleCreate[coll] {
+		v := deepCopy(o)
+		v["created_at"] = 42 // does not decode
+		writeJSON(w, http.StatusCreated, v)
+		return
+	}
 	writeJSON(w, http.StatusCreated, o)
+}
+
+// tokenFailure is an injected answer to DELETE in a token collection.
+type tokenFailure struct {
+	status int
+	code   string
+}
+
+// problemWithCode writes problem details with a machine-readable code, as
+// ZeroRay does (for example token_used).
+func problemWithCode(w http.ResponseWriter, status int, code, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type": "urn:zeroray:problem:" + code, "title": http.StatusText(status), "status": status, "code": code,
+		"detail": detail, "request_id": "req-test",
+	})
 }
 
 // token returns a copy of a token, secret included, or nil.

@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/echoprovider"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
@@ -30,9 +32,25 @@ var echoProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
 	"echo":    echoprovider.NewProviderServer(),
 }
 
-// ephemeralCLI skips nothing: CI runs OpenTofu 1.13 and Terraform 1.11,
-// which both support ephemeral resources. It fails a CLI that does not.
-var ephemeralCLI = []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_10_0)}
+// ephemeralCLI skips the test on a CLI older than 1.11, the provider's
+// minimum. CI runs OpenTofu 1.13 and Terraform 1.11, so it skips nothing
+// there.
+var ephemeralCLI = []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_11_0)}
+
+// noTokenInPlan fails when the plan, rendered as JSON, contains an API
+// token.
+type noTokenInPlan struct{}
+
+func (noTokenInPlan) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	raw, err := json.Marshal(req.Plan)
+	if err != nil {
+		resp.Error = err
+		return
+	}
+	if strings.Contains(string(raw), "osat_") {
+		resp.Error = fmt.Errorf("the plan contains an API token")
+	}
+}
 
 const echoOf = `
 provider "echo" {
@@ -125,8 +143,8 @@ ephemeral "zeroray_api_token" "policy" {
 }
 
 // TestEphemeralTokenNeverInState passes an ephemeral token to a write-only
-// attribute: ZeroRay receives the token, and neither the state nor the
-// plan holds it (FR-ADM-06, ADR-0070).
+// attribute: ZeroRay receives the token, and neither the plan (checked
+// before the apply) nor the state holds it (FR-ADM-06, ADR-0070).
 func TestEphemeralTokenNeverInState(t *testing.T) {
 	f := newFakeAPI(t)
 	resource.UnitTest(t, resource.TestCase{
@@ -149,6 +167,7 @@ resource "zeroray_webhook_endpoint" "edr" {
   hmac_secret_wo_version = 1
 }
 `,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{noTokenInPlan{}}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					func(s *terraform.State) error {
 						got := f.secretWrites("webhook-endpoints", onlyID(f, "webhook-endpoints"), "hmac_secret")
@@ -200,7 +219,8 @@ ephemeral "zeroray_api_token" "ci" {
 	})
 }
 
-// TestEphemeralAPITokenValidation rejects a ttl outside 5m to 8760h, an
+// TestEphemeralAPITokenValidation rejects a ttl outside 5m to 8700h (the API
+// allows 365 days; the margin covers clock skew), an
 // unknown role and a missing ttl before anything is created (FR-ADM-06).
 func TestEphemeralAPITokenValidation(t *testing.T) {
 	f := newFakeAPI(t)
@@ -217,8 +237,8 @@ ephemeral "zeroray_api_token" "t" {
 		TerraformVersionChecks:   ephemeralCLI,
 		ProtoV6ProviderFactories: echoProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: cfg("Auditor", `ttl = "1m"`), ExpectError: regexp.MustCompile(`must be from 5m to 8760h`)},
-			{Config: cfg("Auditor", `ttl = "9000h"`), ExpectError: regexp.MustCompile(`must be from 5m to 8760h`)},
+			{Config: cfg("Auditor", `ttl = "1m"`), ExpectError: regexp.MustCompile(`must be from 5m to 8700h`)},
+			{Config: cfg("Auditor", `ttl = "8760h"`), ExpectError: regexp.MustCompile(`must be from 5m to 8700h`)},
 			{Config: cfg("Auditor", `ttl = "one day"`), ExpectError: regexp.MustCompile(`is not a duration`)},
 			{Config: cfg("Root", `ttl = "1h"`), ExpectError: regexp.MustCompile(`value must be one of`)},
 			{Config: cfg("Auditor", ``), ExpectError: regexp.MustCompile(`"ttl" is required`)},

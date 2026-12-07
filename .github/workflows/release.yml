@@ -43,17 +43,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Release key present
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          PASSPHRASE: ${{ secrets.PASSPHRASE }}
         run: |
-          [ -n "$GPG_PRIVATE_KEY" ] || { echo "::error::the secret GPG_PRIVATE_KEY of the environment release is not set (see docs/releasing.md)"; exit 1; }
+          for s in GPG_PRIVATE_KEY PASSPHRASE; do
+            [ -n "${!s}" ] || { echo "::error::the secret $s of the environment release is not set (see docs/releasing.md)"; exit 1; }
+          done
       - name: Import release key
         id: gpg
         uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0

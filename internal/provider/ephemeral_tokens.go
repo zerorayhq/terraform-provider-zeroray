@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -23,19 +24,22 @@ import (
 
 // API tokens and enrollment tokens are create-only objects whose secret the
 // Admin API returns once, in the create response. They are ephemeral
-// resources (ADR-0070 open question, decided for ephemeral resources):
+// resources (ADR-0070, owner decision 2026-12-07):
 // OpenTofu and Terraform open them during every plan and apply that
 // references them and close them at the end of that run, and never write
 // their values to plan or state. Close revokes the token unless
 // revoke_on_close is false, so a token normally lives only for the run
 // that created it; ttl bounds its life in every case.
 
-// Limits of the Admin API (admin.yaml): API tokens expire at most 365 days
-// ahead; enrollment tokens live 300 seconds to 24 hours (ray) or 365 days
-// (data plane).
+// Lifetimes. The Admin API (admin.yaml) lets enrollment tokens live 300
+// seconds to 24 hours (ray) or 365 days (data plane). An API token only
+// needs an expiry in the future and at most 365 days ahead; the 5 minute
+// minimum for it is the provider's own floor, and its maximum stays 60 hours
+// short of 365 days, because the provider computes expires_at from its own
+// clock and a control plane clock behind it would reject a full year.
 const (
 	minTokenTTL          = 5 * time.Minute
-	maxAPITokenTTL       = 365 * 24 * time.Hour
+	maxAPITokenTTL       = 8700 * time.Hour
 	maxRayTokenTTL       = 24 * time.Hour
 	maxDataPlaneTokenTTL = 365 * 24 * time.Hour
 )
@@ -100,7 +104,9 @@ func ttlAttribute(minTTL, maxTTL time.Duration, extra string) schema.StringAttri
 		Validators: []validator.String{ttlValidator{min: minTTL, max: maxTTL}},
 		MarkdownDescription: "Lifetime of the token from the moment it is created, as a duration such as `30m`, `12h` " +
 			"or `720h` (" + fmtDuration(minTTL) + " to " + fmtDuration(maxTTL) + extra + "). The token expires after it " +
-			"even when it is not revoked on close. Keep it short: every plan and apply creates a new token.",
+			"even when it is not revoked on close, and stays valid until then if revocation fails (a warning, not an " +
+			"error). Keep it as short as the run needs, for example `1h`, above all for System Administrator tokens: " +
+			"every plan and apply creates a new token.",
 	}
 }
 
@@ -144,7 +150,7 @@ func setPrivate(ctx context.Context, p interface {
 // the run's changes are already made, and the token still expires when its
 // ttl ends.
 func closeToken(ctx context.Context, req ephemeral.CloseRequest, resp *ephemeral.CloseResponse, c *client, coll string,
-	revoke func(ctx context.Context, id adminapi.ResourceId) (status int, err error)) {
+	revoke revokeFunc) {
 	if req.Private == nil {
 		return
 	}
@@ -191,6 +197,48 @@ func closeToken(ctx context.Context, req ephemeral.CloseRequest, resp *ephemeral
 		"stays valid until its ttl ends. Revoke it with DELETE /api/admin/v1/%s/%s.\n\n%s", label, coll, id, detail))
 }
 
+// isTokenUsed reports the 409 problem with code token_used.
+func isTokenUsed(err error) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.Status == http.StatusConflict && e.Problem != nil &&
+		e.Problem.Code != nil && *e.Problem.Code == "token_used"
+}
+
+type revokeFunc func(ctx context.Context, id adminapi.ResourceId) (status int, err error)
+
+// revokeAfterFailedOpen revokes a token that was created during an Open
+// that then failed, so that it does not outlive the run. It is best
+// effort: a failure adds a warning with the token's ID.
+func revokeAfterFailedOpen(ctx context.Context, diags *diag.Diagnostics, label, id string, revoke revokeFunc) {
+	uid, err := parseID(id)
+	if err == nil {
+		var status int
+		if status, err = revoke(ctx, uid); err == nil || status == http.StatusNotFound {
+			return
+		}
+	}
+	diags.AddWarning("Token not revoked", fmt.Sprintf("The %s (%s) was created, but opening it failed, and it could "+
+		"not be revoked; it stays valid until its ttl ends. Revoke it in the admin UI or with DELETE on its Admin "+
+		"API URL.\n\n%s", label, id, err))
+}
+
+// finishOpen sets the result and the private data Close needs. When either
+// fails, the token is revoked at once: without them Close could not revoke
+// it, and nothing would use it.
+func finishOpen(ctx context.Context, resp *ephemeral.OpenResponse, result any, id string, revokeOnClose types.Bool,
+	label string, revoke revokeFunc) {
+	var d diag.Diagnostics
+	d.Append(resp.Result.Set(ctx, result)...)
+	if !d.HasError() {
+		setPrivate(ctx, resp.Private, id, revokeOnClose.IsNull() || revokeOnClose.ValueBool(),
+			fmt.Sprintf("%s (%s)", label, id), &d)
+	}
+	resp.Diagnostics.Append(d...)
+	if d.HasError() {
+		revokeAfterFailedOpen(ctx, &resp.Diagnostics, label, id, revoke)
+	}
+}
+
 // zeroray_api_token
 
 type apiTokenEphemeral struct{ c *client }
@@ -217,7 +265,7 @@ func (e *apiTokenEphemeral) Schema(_ context.Context, _ ephemeral.SchemaRequest,
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Creates an Admin API token for the duration of one plan or apply, for example to configure " +
 			"a second `zeroray` provider with a narrower role. The token value is returned only by this ephemeral " +
-			"resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.10 and later are required. " +
+			"resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.11 or later is required. " +
 			"Every plan and apply creates a new token (`POST /api/admin/v1/api-tokens`), and by default revokes it " +
 			"(`DELETE /api/admin/v1/api-tokens/{id}`) when the run ends. Needs a System Administrator token.",
 		Attributes: map[string]schema.Attribute{
@@ -234,7 +282,8 @@ func (e *apiTokenEphemeral) Schema(_ context.Context, _ ephemeral.SchemaRequest,
 				MarkdownDescription: "Administration role of the token: `System Administrator`, `Policy Administrator`, " +
 					"`Auditor` or `Access Approver`.",
 			},
-			"ttl":             ttlAttribute(minTokenTTL, maxAPITokenTTL, ""),
+			"ttl": ttlAttribute(minTokenTTL, maxAPITokenTTL, "; the 8700h maximum leaves a margin below the API's 365 days "+
+				"for clock skew between this machine and the control plane"),
 			"revoke_on_close": revokeOnCloseAttribute(""),
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -287,9 +336,7 @@ func (e *apiTokenEphemeral) Open(ctx context.Context, req ephemeral.OpenRequest,
 	if err != nil {
 		if ref != nil && ref.ID != "" {
 			// Created, but the secret cannot be read: revoke it right away.
-			if uid, perr := parseID(ref.ID); perr == nil {
-				_, _ = e.c.api.DeleteApiToken(ctx, uid) //nolint:bodyclose // response not needed
-			}
+			revokeAfterFailedOpen(ctx, &resp.Diagnostics, label, ref.ID, e.revoke)
 		}
 		addAPIError(&resp.Diagnostics, "Cannot create API token", label, err)
 		return
@@ -299,17 +346,18 @@ func (e *apiTokenEphemeral) Open(ctx context.Context, req ephemeral.OpenRequest,
 	m.ExpiresAt = timeValue(&created.ExpiresAt)
 	m.CreatedAt = timeValue(created.CreatedAt)
 	m.CreatedBy = stringValue(created.CreatedBy)
-	resp.Diagnostics.Append(resp.Result.Set(ctx, &m)...)
-	setPrivate(ctx, resp.Private, m.ID.ValueString(), m.RevokeOnClose.IsNull() || m.RevokeOnClose.ValueBool(),
-		fmt.Sprintf("%s (%s)", label, m.ID.ValueString()), &resp.Diagnostics)
+	finishOpen(ctx, resp, &m, m.ID.ValueString(), m.RevokeOnClose, label, e.revoke)
+}
+
+// revoke deletes an API token; ZeroRay revokes it immediately.
+func (e *apiTokenEphemeral) revoke(ctx context.Context, id adminapi.ResourceId) (int, error) {
+	res, err := e.c.api.DeleteApiTokenWithResponse(ctx, id)
+	err = check("revoke API token", err, res, http.StatusNoContent)
+	return statusOf(err), err
 }
 
 func (e *apiTokenEphemeral) Close(ctx context.Context, req ephemeral.CloseRequest, resp *ephemeral.CloseResponse) {
-	closeToken(ctx, req, resp, e.c, "api-tokens", func(ctx context.Context, id adminapi.ResourceId) (int, error) {
-		res, err := e.c.api.DeleteApiTokenWithResponse(ctx, id)
-		err = check("revoke API token", err, res, http.StatusNoContent)
-		return statusOf(err), err
-	})
+	closeToken(ctx, req, resp, e.c, "api-tokens", e.revoke)
 }
 
 // zeroray_enrollment_token
@@ -340,7 +388,7 @@ func (e *enrollmentTokenEphemeral) Schema(_ context.Context, _ ephemeral.SchemaR
 		MarkdownDescription: "Creates a ray enrollment token or a data plane join token for the duration of one plan or " +
 			"apply, to hand to a ray or data plane installation through a write-only attribute or an ephemeral " +
 			"value. The token value is returned only by this ephemeral resource and is never stored in plan or " +
-			"state; OpenTofu 1.11 or Terraform 1.10 and later are required. Every plan and apply creates a new " +
+			"state; OpenTofu 1.11 or Terraform 1.11 or later is required. Every plan and apply creates a new " +
 			"token (`POST /api/admin/v1/enrollment-tokens`), and by default revokes it " +
 			"(`DELETE /api/admin/v1/enrollment-tokens/{id}`) when the run ends. Needs a System Administrator token.",
 		Attributes: map[string]schema.Attribute{
@@ -457,9 +505,7 @@ func (e *enrollmentTokenEphemeral) Open(ctx context.Context, req ephemeral.OpenR
 	created, ref, err := createObject[adminapi.EnrollmentTokenIssued]("create enrollment token", rsp, err)
 	if err != nil {
 		if ref != nil && ref.ID != "" {
-			if uid, perr := parseID(ref.ID); perr == nil {
-				_, _ = e.c.api.DeleteEnrollmentToken(ctx, uid) //nolint:bodyclose // response not needed
-			}
+			revokeAfterFailedOpen(ctx, &resp.Diagnostics, label, ref.ID, e.revoke)
 		}
 		addAPIError(&resp.Diagnostics, "Cannot create enrollment token", label, err)
 		return
@@ -472,20 +518,21 @@ func (e *enrollmentTokenEphemeral) Open(ctx context.Context, req ephemeral.OpenR
 	if created.State != nil {
 		m.State = types.StringValue(string(*created.State))
 	}
-	resp.Diagnostics.Append(resp.Result.Set(ctx, &m)...)
-	setPrivate(ctx, resp.Private, m.ID.ValueString(), m.RevokeOnClose.IsNull() || m.RevokeOnClose.ValueBool(),
-		fmt.Sprintf("%s (%s)", label, m.ID.ValueString()), &resp.Diagnostics)
+	finishOpen(ctx, resp, &m, m.ID.ValueString(), m.RevokeOnClose, label, e.revoke)
+}
+
+// revoke revokes an enrollment token. A used ray token cannot be revoked
+// (409 with code token_used) and can never be used again either, so that
+// conflict counts as done; any other conflict is reported.
+func (e *enrollmentTokenEphemeral) revoke(ctx context.Context, id adminapi.ResourceId) (int, error) {
+	res, err := e.c.api.DeleteEnrollmentTokenWithResponse(ctx, id)
+	err = check("revoke enrollment token", err, res, http.StatusNoContent)
+	if isTokenUsed(err) {
+		return http.StatusConflict, nil
+	}
+	return statusOf(err), err
 }
 
 func (e *enrollmentTokenEphemeral) Close(ctx context.Context, req ephemeral.CloseRequest, resp *ephemeral.CloseResponse) {
-	closeToken(ctx, req, resp, e.c, "enrollment-tokens", func(ctx context.Context, id adminapi.ResourceId) (int, error) {
-		res, err := e.c.api.DeleteEnrollmentTokenWithResponse(ctx, id)
-		err = check("revoke enrollment token", err, res, http.StatusNoContent)
-		if statusOf(err) == http.StatusConflict {
-			// A used ray token cannot be revoked (409 token_used); it can
-			// never be used again either.
-			return http.StatusConflict, nil
-		}
-		return statusOf(err), err
-	})
+	closeToken(ctx, req, resp, e.c, "enrollment-tokens", e.revoke)
 }

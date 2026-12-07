@@ -3,12 +3,12 @@
 page_title: "zeroray_enrollment_token Ephemeral Resource - ZeroRay"
 subcategory: ""
 description: |-
-  Creates a ray enrollment token or a data plane join token for the duration of one plan or apply, to hand to a ray or data plane installation through a write-only attribute or an ephemeral value. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.10 and later are required. Every plan and apply creates a new token (POST /api/admin/v1/enrollment-tokens), and by default revokes it (DELETE /api/admin/v1/enrollment-tokens/{id}) when the run ends. Needs a System Administrator token.
+  Creates a ray enrollment token or a data plane join token for the duration of one plan or apply, to hand to a ray or data plane installation through a write-only attribute or an ephemeral value. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.11 or later is required. Every plan and apply creates a new token (POST /api/admin/v1/enrollment-tokens), and by default revokes it (DELETE /api/admin/v1/enrollment-tokens/{id}) when the run ends. Needs a System Administrator token.
 ---
 
 # zeroray_enrollment_token (Ephemeral Resource)
 
-Creates a ray enrollment token or a data plane join token for the duration of one plan or apply, to hand to a ray or data plane installation through a write-only attribute or an ephemeral value. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.10 and later are required. Every plan and apply creates a new token (`POST /api/admin/v1/enrollment-tokens`), and by default revokes it (`DELETE /api/admin/v1/enrollment-tokens/{id}`) when the run ends. Needs a System Administrator token.
+Creates a ray enrollment token or a data plane join token for the duration of one plan or apply, to hand to a ray or data plane installation through a write-only attribute or an ephemeral value. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.11 or later is required. Every plan and apply creates a new token (`POST /api/admin/v1/enrollment-tokens`), and by default revokes it (`DELETE /api/admin/v1/enrollment-tokens/{id}`) when the run ends. Needs a System Administrator token.
 
 ## Example Usage
 
@@ -56,7 +56,7 @@ ephemeral "zeroray_enrollment_token" "dmz" {
 
 ### Required
 
-- `ttl` (String) Lifetime of the token from the moment it is created, as a duration such as `30m`, `12h` or `720h` (5m to 8760h; at most 24h for kind `ray`). The token expires after it even when it is not revoked on close. Keep it short: every plan and apply creates a new token.
+- `ttl` (String) Lifetime of the token from the moment it is created, as a duration such as `30m`, `12h` or `720h` (5m to 8760h; at most 24h for kind `ray`). The token expires after it even when it is not revoked on close, and stays valid until then if revocation fails (a warning, not an error). Keep it as short as the run needs, for example `1h`, above all for System Administrator tokens: every plan and apply creates a new token.
 
 ### Optional
 

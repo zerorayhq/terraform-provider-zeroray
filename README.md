@@ -83,7 +83,7 @@ that exists only while a plan or apply runs.
 ### Ephemeral resources
 
 API tokens and enrollment tokens are create-only objects whose secret the Admin API returns once. They are
-**ephemeral resources** (OpenTofu 1.11 or Terraform 1.10 and later), so the secret is never written to plan or state:
+**ephemeral resources** (OpenTofu or Terraform 1.11 or later), so the secret is never written to plan or state:
 
 | Ephemeral resource | Admin API | Notes |
 |---|---|---|
@@ -92,11 +92,13 @@ API tokens and enrollment tokens are create-only objects whose secret the Admin 
 
 OpenTofu opens an ephemeral resource in every plan and apply that uses it, so **each run creates a new token**. When
 the run ends, the provider revokes it (`revoke_on_close`, default `true`): an API token is deleted, an enrollment
-token turns `revoked`; a ray token that a ray already used cannot be revoked and is left as it is. `ttl` (required,
-for example `1h`) bounds the token's life in every case; with `revoke_on_close = false`, for a token that a system uses
+token turns `revoked`; a ray token that a ray already used cannot be revoked and is left as it is. `ttl` (required)
+bounds the token's life in every case: **keep it as short as the run needs, for example `1h`, above all for System
+Administrator tokens**. API tokens allow at most 8700h, a margin below the API's 365 days for clock skew; with `revoke_on_close = false`, for a token that a system uses
 after the run, the token stays valid until `ttl` ends, including the unused ones that plans create. Pass the token
-only to provider configurations, write-only attributes (`*_wo`) or other ephemeral contexts. If revocation fails, the
-run shows a warning with the token's ID; the token then expires after `ttl`.
+only to provider configurations, write-only attributes (`*_wo`) or other ephemeral contexts. If revocation fails
+(network error, expired or narrower provider token), the run shows a **warning**, not an error, with the token's ID;
+the token then stays valid until `ttl` ends, so revoke it in the admin UI.
 
 Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`, `zeroray_current_user`,
 and from phase 2 `zeroray_identity_providers`, `zeroray_data_planes`, `zeroray_webhook_endpoints` (Policy

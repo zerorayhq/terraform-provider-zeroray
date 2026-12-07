@@ -60,6 +60,8 @@ type fakeAPI struct {
 	// useOnCreate marks every enrollment token as used right after the
 	// create response, as if a ray had enrolled with it.
 	useOnCreate bool
+	// failDelete answers DELETE in a token collection with this failure.
+	failDelete map[string]tokenFailure
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -74,6 +76,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		garbleCreate: map[string]bool{},
 		patches:      map[string][]map[string]any{},
 		tokens:       map[string]map[string]any{},
+		failDelete:   map[string]tokenFailure{},
 		pageSize:     2, // small pages so list data sources must follow next_cursor
 		settings: map[string]any{
 			"base_domain": "access.example.com",

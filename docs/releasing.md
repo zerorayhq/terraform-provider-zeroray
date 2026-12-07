@@ -3,8 +3,9 @@
 Steps for a maintainer to publish a release to the OpenTofu registry and, optionally, the Terraform registry. Steps 1
 to 4 and 7 to 8 are done once; a later release needs only step 5 (tag) and step 6 (publish the draft).
 
-Run the commands from a clone of `zerorayhq/terraform-provider-zeroray` with `gh` (signed in as an owner of the
-`zerorayhq` organization), `git`, `jq` and `gpg` 2.2 or later.
+Run the commands in one terminal session, from a clone of `zerorayhq/terraform-provider-zeroray`, with `gh` (signed
+in as an owner of the `zerorayhq` organization), `git`, `jq` and `gpg` 2.2 or later. The blocks work in bash and zsh
+on Linux and macOS.
 
 ```sh
 REPO=zerorayhq/terraform-provider-zeroray
@@ -36,13 +37,18 @@ ed25519, so one RSA key serves both. The OpenTofu registry warns about expired k
 expiry and extend it before it ends. Replace the name and address with the project's release identity (the OpenTofu
 registry prefers a key with an email address).
 
+The key files go to a private temporary directory outside the clone, so they cannot be committed by mistake.
+
 ```sh
 KEY_UID="ZeroRay releases <releases@example.com>"   # replace
 gpg --quick-generate-key "$KEY_UID" rsa4096 sign 3y  # asks for a passphrase
 FPR=$(gpg --list-secret-keys --with-colons "$KEY_UID" | awk -F: '$1 == "fpr" {print $10; exit}')
 echo "$FPR"
-gpg --armor --export "$FPR" > zeroray-release-key.asc             # public key, for the registries
-gpg --armor --export-secret-keys "$FPR" > zeroray-release-key.private.asc
+KEYDIR=$(umask 077; mktemp -d)
+(umask 077
+ gpg --armor --export "$FPR" > "$KEYDIR/zeroray-release-key.asc"   # public key, for the registries
+ gpg --armor --export-secret-keys "$FPR" > "$KEYDIR/zeroray-release-key.private.asc")
+ls -l "$KEYDIR"
 ```
 
 Keep a backup of the private key and its passphrase in the project's password manager. A lost key means registering
@@ -61,9 +67,10 @@ gh api -X PUT "repos/$REPO/environments/release" --input - <<EOF
 EOF
 gh api -X POST "repos/$REPO/environments/release/deployment-branch-policies" -f name='v*' -f type=tag
 
-gh secret set GPG_PRIVATE_KEY --env release --repo "$REPO" < zeroray-release-key.private.asc
-read -rsp 'Key passphrase: ' P; echo; printf '%s' "$P" | gh secret set PASSPHRASE --env release --repo "$REPO"; unset P
-shred -u zeroray-release-key.private.asc
+gh secret set GPG_PRIVATE_KEY --env release --repo "$REPO" < "$KEYDIR/zeroray-release-key.private.asc"
+printf 'Key passphrase: '; stty -echo; IFS= read -r P; stty echo; echo
+printf '%s' "$P" | gh secret set PASSPHRASE --env release --repo "$REPO"; unset P
+rm -P "$KEYDIR/zeroray-release-key.private.asc" 2>/dev/null || shred -u "$KEYDIR/zeroray-release-key.private.asc"
 gh secret list --env release --repo "$REPO"   # GPG_PRIVATE_KEY and PASSPHRASE
 ```
 
@@ -81,6 +88,20 @@ gh api "repos/$REPO" --jq .default_branch   # main
 
 Once `main` is the default branch, the `push: branches: ["claude/**"]` trigger in `.github/workflows/acceptance.yml`
 can be removed (`workflow_dispatch` then works from `main`).
+
+Protect the release tags with a ruleset, so that only repository admins can create, move or delete `v*` tags
+(the environment above already refuses deployments from other refs):
+
+```sh
+gh api -X POST "repos/$REPO/rulesets" --input - <<'JSON'
+{"name": "release tags", "target": "tag", "enforcement": "active",
+ "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+ "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+ "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+JSON
+```
+
+`actor_id` 5 is the repository role Admin, so the tag push in step 5 must come from an admin.
 
 ## 4. Make your organization membership public
 
@@ -109,7 +130,7 @@ and choose **Review deployments**, **release**, **Approve and deploy**.
 mkdir -p /tmp/zr-release && cd /tmp/zr-release
 gh release download v0.1.0 --repo "$REPO" --pattern '*SHA256SUMS*' --pattern '*manifest.json' --pattern '*linux_amd64.zip'
 gpg --verify terraform-provider-zeroray_0.1.0_SHA256SUMS.sig terraform-provider-zeroray_0.1.0_SHA256SUMS
-sha256sum --ignore-missing -c terraform-provider-zeroray_0.1.0_SHA256SUMS
+shasum -a 256 --ignore-missing -c terraform-provider-zeroray_0.1.0_SHA256SUMS
 gh release view v0.1.0 --repo "$REPO" --json assets --jq '.assets[].name'   # 13 zips, SHA256SUMS, .sig, manifest
 gh release edit v0.1.0 --repo "$REPO" --draft=false --latest \
   --notes "First release, for ZeroRay v0.1.0 (Admin API of zerorayhq/zeroray v0.1.0). See CHANGELOG.md."
@@ -124,7 +145,7 @@ The OpenTofu registry takes submissions only through its GitHub issue forms in t
    - Provider Namespace: `zerorayhq`
    - Provider Name: `zeroray` (or leave it empty to use the key for every provider of the organization)
    - tick "I have made my membership public" (step 4)
-   - Provider GPG Key: the content of `zeroray-release-key.asc`
+   - Provider GPG Key: the content of `"$KEYDIR/zeroray-release-key.asc"`
 2. **Provider**: open <https://github.com/opentofu/registry/issues/new?template=provider.yml> and enter
    - Provider Repository: `zerorayhq/terraform-provider-zeroray`
 
@@ -140,14 +161,18 @@ terraform {
   }
 }
 EOF
-tofu init   # must say "Signed by" the key, not "Unauthenticated"
+tofu init
 ```
+
+`tofu init` must report `Installed zerorayhq/zeroray v0.1.0 (signed, key ID ...)` with the last 16 characters of
+`$FPR`. If it says `unauthenticated` instead, the registry has not linked the key to the provider yet, or the release
+was signed with another key.
 
 ## 8. Optional: publish to the Terraform registry
 
 1. Sign in at <https://registry.terraform.io> with GitHub and grant the Terraform Registry GitHub app access to the
    `zerorayhq` organization.
-2. **User Settings**, **Signing Keys**: choose the namespace `zerorayhq` and paste `zeroray-release-key.asc`.
+2. **User Settings**, **Signing Keys**: choose the namespace `zerorayhq` and paste the content of `"$KEYDIR/zeroray-release-key.asc"`.
 3. **Publish**, **Provider**: choose `zerorayhq/terraform-provider-zeroray`. The registry imports the published
    release and adds a webhook for later releases.
 

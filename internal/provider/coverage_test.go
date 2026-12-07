@@ -66,8 +66,7 @@ var unmanagedCollections = map[string]string{
 
 // ephemeralCollections maps the create-only collections whose secret the
 // Admin API returns once to the ephemeral resource that creates them; the
-// secret never enters plan or state (ADR-0070 open question, decided for
-// ephemeral resources).
+// secret never enters plan or state (ADR-0070, owner decision 2026-12-07).
 var ephemeralCollections = map[string]string{ // #nosec G101 -- collection and type names, not credentials
 	"/api-tokens":        "zeroray_api_token",
 	"/enrollment-tokens": "zeroray_enrollment_token",

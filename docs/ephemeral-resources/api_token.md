@@ -3,12 +3,12 @@
 page_title: "zeroray_api_token Ephemeral Resource - ZeroRay"
 subcategory: ""
 description: |-
-  Creates an Admin API token for the duration of one plan or apply, for example to configure a second zeroray provider with a narrower role. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.10 and later are required. Every plan and apply creates a new token (POST /api/admin/v1/api-tokens), and by default revokes it (DELETE /api/admin/v1/api-tokens/{id}) when the run ends. Needs a System Administrator token.
+  Creates an Admin API token for the duration of one plan or apply, for example to configure a second zeroray provider with a narrower role. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.11 or later is required. Every plan and apply creates a new token (POST /api/admin/v1/api-tokens), and by default revokes it (DELETE /api/admin/v1/api-tokens/{id}) when the run ends. Needs a System Administrator token.
 ---
 
 # zeroray_api_token (Ephemeral Resource)
 
-Creates an Admin API token for the duration of one plan or apply, for example to configure a second `zeroray` provider with a narrower role. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.10 and later are required. Every plan and apply creates a new token (`POST /api/admin/v1/api-tokens`), and by default revokes it (`DELETE /api/admin/v1/api-tokens/{id}`) when the run ends. Needs a System Administrator token.
+Creates an Admin API token for the duration of one plan or apply, for example to configure a second `zeroray` provider with a narrower role. The token value is returned only by this ephemeral resource and is never stored in plan or state; OpenTofu 1.11 or Terraform 1.11 or later is required. Every plan and apply creates a new token (`POST /api/admin/v1/api-tokens`), and by default revokes it (`DELETE /api/admin/v1/api-tokens/{id}`) when the run ends. Needs a System Administrator token.
 
 ## Example Usage
 
@@ -50,7 +50,7 @@ resource "zeroray_policy" "office" {
 
 - `name` (String) Name shown in the admin UI and the audit log.
 - `role` (String) Administration role of the token: `System Administrator`, `Policy Administrator`, `Auditor` or `Access Approver`.
-- `ttl` (String) Lifetime of the token from the moment it is created, as a duration such as `30m`, `12h` or `720h` (5m to 8760h). The token expires after it even when it is not revoked on close. Keep it short: every plan and apply creates a new token.
+- `ttl` (String) Lifetime of the token from the moment it is created, as a duration such as `30m`, `12h` or `720h` (5m to 8700h; the 8700h maximum leaves a margin below the API's 365 days for clock skew between this machine and the control plane). The token expires after it even when it is not revoked on close, and stays valid until then if revocation fails (a warning, not an error). Keep it as short as the run needs, for example `1h`, above all for System Administrator tokens: every plan and apply creates a new token.
 
 ### Optional
 
