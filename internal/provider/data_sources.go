@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/path"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/zerorayhq/terraform-provider-zeroray/internal/adminapi"
@@ -95,9 +93,10 @@ func (d *applicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 		MarkdownDescription: "Lists applications, optionally filtered.",
 		Attributes: map[string]schema.Attribute{
 			"protocol": schema.StringAttribute{
-				Optional:            true,
-				Validators:          []validator.String{stringvalidator.OneOf(applicationProtocols...)},
-				MarkdownDescription: "Only applications with this protocol.",
+				Optional: true,
+				MarkdownDescription: "Only applications with this protocol. Values known to this provider: " +
+					knownValues(applicationProtocols) + ". Other values are passed to ZeroRay unchanged, so a protocol " +
+					"that a newer ZeroRay added can be used (ADR-0083).",
 			},
 			"ray_group_id": optionalID("Only applications of this ray group."),
 			"policy_id":    optionalID("Only applications with this policy."),
@@ -196,9 +195,9 @@ func (d *policiesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 		MarkdownDescription: "Lists policies, optionally filtered.",
 		Attributes: map[string]schema.Attribute{
 			"kind": schema.StringAttribute{
-				Optional:            true,
-				Validators:          []validator.String{stringvalidator.OneOf("policy", "sub_policy")},
-				MarkdownDescription: "Only policies of this kind.",
+				Optional: true,
+				MarkdownDescription: "Only policies of this kind. Values known to this provider: `policy`, `sub_policy`. " +
+					"Other values are passed to ZeroRay unchanged (ADR-0083).",
 			},
 			"query": schema.StringAttribute{Optional: true, MarkdownDescription: "Free-text search in the name."},
 			"policies": schema.ListNestedAttribute{
@@ -359,9 +358,9 @@ func (d *raysDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 		Attributes: map[string]schema.Attribute{
 			"ray_group_id": optionalID("Only rays of this ray group."),
 			"state": schema.StringAttribute{
-				Optional:            true,
-				Validators:          []validator.String{stringvalidator.OneOf("online", "offline", "draining", "revoked")},
-				MarkdownDescription: "Only rays in this state.",
+				Optional: true,
+				MarkdownDescription: "Only rays in this state. Values known to this provider: `online`, `offline`, " +
+					"`draining`, `revoked`. Other values are passed to ZeroRay unchanged (ADR-0083).",
 			},
 			"rays": schema.ListNestedAttribute{
 				Computed:            true,

@@ -28,7 +28,7 @@ output "web_hostnames" {
 ### Optional
 
 - `policy_id` (String) Only applications with this policy.
-- `protocol` (String) Only applications with this protocol.
+- `protocol` (String) Only applications with this protocol. Values known to this provider: `http`, `https`, `rdp`, `vnc`, `ssh`, `telnet`. Other values are passed to ZeroRay unchanged, so a protocol that a newer ZeroRay added can be used (ADR-0083).
 - `query` (String) Free-text search in name, slug and host name.
 - `ray_group_id` (String) Only applications of this ray group.
 

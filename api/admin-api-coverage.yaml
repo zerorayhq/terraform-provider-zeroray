@@ -1,0 +1,150 @@
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# Coverage of the Admin API (api/openapi/admin.yaml) by this provider
+# (FR-ADM-06, FR-ADM-07; ADR-0070 decisions 5 and 6 and ADR-0083 decision 7 (proposed)
+# of zerorayhq/zeroray).
+#
+# Every operation of admin.yaml is accounted for here exactly once as
+# either covered or excluded: it is used by a resource, an ephemeral
+# resource or a data source of the provider, or it is excluded with a
+# reason. TestAdminAPICoverage (internal/provider/coverage_test.go) fails
+# when
+#   - admin.yaml has an operation that is neither covered nor excluded (for
+#     example a new mutable resource after scripts/refresh-admin-api.sh),
+#   - an entry names an operation that admin.yaml does not have any more,
+#   - a covered operation is not called by the provider's code, or an
+#     excluded one is,
+#   - a type below is not registered by the provider, or the provider
+#     registers a type that is not listed here,
+#   - a mutable resource (an operation with a required If-Match, on the
+#     operation or its path item) is excluded without a data source that
+#     reads its collection, or a resource that manages one names no
+#     registered data source that reads its collection (or, for a
+#     sub-resource without a list operation, the collection in `reads`),
+#   - an exclusion has no reason.
+#
+# The check reads the vendored admin.yaml by default; ZERORAY_ADMIN_YAML
+# points it at another copy, for example the main branch of
+# zerorayhq/zeroray (workflow admin-api-coverage.yml).
+#
+# Whether an operation is called is checked for the provider package as a
+# whole: some non-test code must call the generated client method (comments
+# and strings do not count), not necessarily the code of the type listed.
+#
+# Keys are operationIds. An operation may be covered by several types (a
+# resource and the data source that reads the same object), but never be
+# both covered and excluded.
+
+resources:
+  zeroray_identity_provider:
+    data_source: zeroray_identity_providers
+    operations: [createIdentityProvider, getIdentityProvider, updateIdentityProvider, deleteIdentityProvider]
+  zeroray_application:
+    data_source: zeroray_applications
+    operations: [createApplication, getApplication, updateApplication, deleteApplication]
+  zeroray_application_policy:
+    # The policy assignment has no list or read operation of its own: the
+    # application carries policy_id.
+    data_source: zeroray_applications
+    reads: /applications
+    operations: [assignApplicationPolicy, getApplication]
+  zeroray_policy:
+    data_source: zeroray_policies
+    operations: [createPolicy, getPolicy, updatePolicy, deletePolicy]
+  zeroray_ray_group:
+    data_source: zeroray_ray_groups
+    operations: [createRayGroup, getRayGroup, updateRayGroup, deleteRayGroup]
+  zeroray_settings:
+    data_source: zeroray_settings
+    operations: [getSettings, updateSettings]
+  zeroray_webhook_endpoint:
+    data_source: zeroray_webhook_endpoints
+    operations: [createWebhookEndpoint, getWebhookEndpoint, updateWebhookEndpoint, deleteWebhookEndpoint]
+  zeroray_siem_destination:
+    data_source: zeroray_siem_destinations
+    operations: [createSiemDestination, getSiemDestination, updateSiemDestination, deleteSiemDestination]
+  zeroray_admin_role_mapping:
+    data_source: zeroray_admin_role_mappings
+    operations: [createAdminRoleMapping, getAdminRoleMapping, updateAdminRoleMapping, deleteAdminRoleMapping]
+  zeroray_certificate:
+    data_source: zeroray_certificates
+    operations: [createCertificate, getCertificate, updateCertificate, deleteCertificate]
+
+# Create-only objects whose secret the Admin API returns once: the secret
+# never enters plan or state (ADR-0070, owner decision 2026-12-07).
+ephemeral_resources:
+  zeroray_api_token:
+    operations: [createApiToken, deleteApiToken]
+  zeroray_enrollment_token:
+    operations: [createEnrollmentToken, deleteEnrollmentToken]
+
+data_sources:
+  zeroray_applications: {operations: [listApplications]}
+  zeroray_policies: {operations: [listPolicies]}
+  zeroray_ray_groups: {operations: [listRayGroups]}
+  zeroray_rays: {operations: [listRays]}
+  zeroray_data_planes: {operations: [listDataPlanes]}
+  zeroray_identity_providers: {operations: [listIdentityProviders]}
+  zeroray_webhook_endpoints: {operations: [listWebhookEndpoints]}
+  zeroray_siem_destinations: {operations: [listSiemDestinations]}
+  zeroray_admin_role_mappings: {operations: [listAdminRoleMappings]}
+  zeroray_certificates: {operations: [listCertificates]}
+  zeroray_settings: {operations: [getSettings]}
+  zeroray_current_user: {operations: [getCurrentPrincipal]}
+
+excluded:
+  - reason: >-
+      Rays are runtime objects: a ray record is created when a ray enrolls with an enrollment token, not through
+      the Admin API. Only name and description can be patched, and deletion needs a revocation first (409
+      otherwise), so a resource could neither create nor destroy the object it manages. Revoking is an
+      operational action. The data source zeroray_rays reads them; the ephemeral resource
+      zeroray_enrollment_token creates the token a ray enrolls with.
+    operations: [updateRay, deleteRay, revokeRay]
+  - reason: >-
+      Data plane replicas are runtime objects created by the data plane join; the Admin API has no create or
+      update operation, only revoke and delete of a revoked or expired replica. The data source
+      zeroray_data_planes reads them.
+    operations: [deleteDataPlane, revokeDataPlane]
+  - reason: >-
+      Single-object reads of collections that a list data source already reads; a single-object data source
+      (by ID or name) is an open item (zerorayhq/zeroray#160).
+    operations: [getRay, getDataPlane]
+  - reason: >-
+      Imperative action, not configuration: renewing starts an immediate renewal of an acme or self_signed
+      certificate; ZeroRay renews on its own schedule.
+    operations: [renewCertificate]
+  - reason: >-
+      Policy history and dry-run evaluation are read-only tools for administrators, not configuration;
+      zeroray_policy exposes the current version.
+    operations: [listPolicyVersions, getPolicyVersion, evaluatePolicy]
+  - reason: >-
+      Token metadata. Tokens are created and revoked by the ephemeral resources zeroray_api_token and
+      zeroray_enrollment_token; listing existing tokens is an audit task of the admin UI.
+    operations: [listApiTokens, getApiToken, listEnrollmentTokens, getEnrollmentToken]
+  - reason: >-
+      Access requests are runtime records created by users; approving or rejecting one is a decision of an
+      Access Approver at the time of the request, not configuration.
+    operations: [listAccessRequests, getAccessRequest, approveAccessRequest, rejectAccessRequest]
+  - reason: >-
+      Temporary grants are runtime records created by approved access requests; revoking one is an
+      operational action. A data source listing them is an open item (zerorayhq/zeroray#160).
+    operations: [listTemporaryGrants, getTemporaryGrant, revokeTemporaryGrant]
+  - reason: >-
+      User sessions are runtime records; terminating one is an operational action.
+    operations: [listSessions, getSession, terminateSession]
+  - reason: >-
+      Session recordings are runtime records; replay, export and deletion are audit operations, and their
+      retention is configured through zeroray_settings and zeroray_application.
+    operations: [listRecordings, getRecording, deleteRecording, replayRecording, exportRecording, startRecordingReplay]
+  - reason: >-
+      The audit log is read in the admin UI or exported through zeroray_siem_destination; its chain
+      verification is an audit operation.
+    operations: [listAuditEvents, getAuditEvent, verifyAuditChain]
+  - reason: >-
+      Operational status for the admin UI (dashboard and detected issues), not configuration.
+    operations: [getDashboard, listIssues, getIssue]
+  - reason: >-
+      Interactive admin login and logout with a session cookie. The provider authenticates only with an API
+      token (ADR-0070 decision 2).
+    operations: [getAdminLoginOptions, startAdminLogin, completeAdminLogin, breakGlassLogin, adminLogout]

@@ -74,7 +74,11 @@ func (p *zerorayProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 			"Create the token in the admin UI or with `POST /api/admin/v1/api-tokens`; its role decides " +
 			"which resources the provider may change (System Administrator for most resources, Policy " +
 			"Administrator for policies, policy assignments and webhook endpoints). Use two provider configurations with " +
-			"`alias` when one configuration manages both.",
+			"`alias` when one configuration manages both.\n\n" +
+			"Supported ZeroRay versions: provider 0.1.x supports ZeroRay releases that serve Admin API v1, " +
+			"`info.version` 1.0.0 or later (ZeroRay v0.1.0 and later). The compatibility promise holds from ZeroRay " +
+			"1.0.0; before that, an approved breaking change is announced in the release notes (ADR-0083 of " +
+			"zerorayhq/zeroray, proposed).",
 		Attributes: map[string]schema.Attribute{
 			"endpoint": schema.StringAttribute{
 				Optional: true,

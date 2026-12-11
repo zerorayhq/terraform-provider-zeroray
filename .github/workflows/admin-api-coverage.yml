@@ -1,0 +1,67 @@
+# Copyright (c) ZeroRay contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# Early warning for Admin API coverage (FR-ADM-06, ADR-0070 decision 6,
+# ADR-0083 decision 7 (proposed) of zerorayhq/zeroray): runs
+# TestAdminAPICoverage against admin.yaml of a newer ZeroRay ref (default:
+# main) instead of the vendored copy, so that a new mutable resource or
+# operation shows up before the provider moves to that version. The CI
+# workflow checks the vendored copy on every push; this one only reports
+# and never blocks a merge.
+#
+# When ZeroRay main adds an operation, the weekly run stays red until the
+# provider handles it: refresh the vendored copy
+# (scripts/refresh-admin-api.sh <ref>), then add a resource, ephemeral
+# resource or data source for the new operation, or an exclusion with a
+# reason, in api/admin-api-coverage.yaml, and merge that. An operation that
+# ZeroRay removed before 1.0.0 (an approved breaking change) shows up as a
+# stale entry and is handled the same way.
+name: Admin API coverage against ZeroRay main
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      zeroray_ref:
+        description: "zerorayhq/zeroray branch, tag or commit whose admin.yaml to check (default: main)"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+env:
+  TOFU_VERSION: "1.13.11"
+
+jobs:
+  coverage:
+    name: Coverage of admin.yaml at the ZeroRay ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The test package needs the CLI on PATH (TestMain), even though this
+      # test does not run it.
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - name: Fetch admin.yaml
+        env:
+          REF: ${{ inputs.zeroray_ref || 'main' }}
+        run: |
+          # Branch, tag or commit names only: no "..", no leading or
+          # trailing slash, no characters outside the git ref set.
+          case "$REF" in
+            ""|*[!A-Za-z0-9._/-]*|*..*|/*|*/|*//*) echo "invalid ref: $REF" >&2; exit 1;;
+          esac
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/admin.yaml" \
+            "https://raw.githubusercontent.com/zerorayhq/zeroray/$REF/api/openapi/admin.yaml"
+          grep -q '^openapi: 3' "$RUNNER_TEMP/admin.yaml"
+          echo "admin.yaml of zerorayhq/zeroray@$REF: info.version $(sed -n 's/^  version: //p' "$RUNNER_TEMP/admin.yaml" | head -1)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Coverage check (FR-ADM-06)
+        run: ZERORAY_ADMIN_YAML="$RUNNER_TEMP/admin.yaml" go test -count=1 -run '^TestAdminAPICoverage$' -v ./internal/provider/

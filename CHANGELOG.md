@@ -19,6 +19,25 @@ First release, **v0.1.0**, for ZeroRay v0.1.0.
 - `examples/ephemeral-tokens`: policies managed with a Policy Administrator token that exists only during the run;
   the acceptance workflow applies it and checks that no token is left in the state or in ZeroRay.
 - `docs/releasing.md`: the maintainer steps for the first release and the registries.
+- **Admin API coverage file** (zerorayhq/zeroray#265; FR-ADM-06, FR-ADM-07, ADR-0070 decision 6, ADR-0083
+  decision 7, proposed): `api/admin-api-coverage.yaml` accounts for every operation of `admin.yaml` as used by a resource,
+  ephemeral resource or data source, or excluded with a reason. `TestAdminAPICoverage` replaces
+  `TestEveryMutableResourceHasAProviderResource`: it also fails for a new action or read-only collection that nobody
+  has decided on, for a covered operation that the provider never calls and for a registered type the file does not
+  list. `ZERORAY_ADMIN_YAML` runs it against another `admin.yaml`; the weekly workflow `admin-api-coverage.yml` checks
+  `admin.yaml` of zerorayhq/zeroray `main`.
+- **Supported ZeroRay versions** in `README.md` and the provider documentation: provider 0.1.x supports ZeroRay
+  releases that serve Admin API v1, `info.version` 1.0.0 or later (ZeroRay v0.1.0 and later), with the compatibility
+  policy of ADR-0083 (proposed).
+- Tests that the provider accepts response enum values it does not know and never validates values it reads back
+  (ADR-0083 decision 2, proposed): `TestUnknownResponseEnumValues`, `TestComputedAttributesAreNotValidated`.
+
+### Changed
+
+- The data source filters `zeroray_applications.protocol`, `zeroray_policies.kind` and `zeroray_rays.state` accept any
+  value and list the known values in their descriptions, so a value that a newer ZeroRay added can be used
+  (ADR-0083, proposed; `TestDataSourceFiltersAcceptUnknownValues`). Configurable resource attributes still reject
+  unknown values at plan time.
 
 ### Admin API contract of ZeroRay v0.1.0
 

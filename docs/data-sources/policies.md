@@ -23,7 +23,7 @@ data "zeroray_policies" "assignable" {
 
 ### Optional
 
-- `kind` (String) Only policies of this kind.
+- `kind` (String) Only policies of this kind. Values known to this provider: `policy`, `sub_policy`. Other values are passed to ZeroRay unchanged (ADR-0083).
 - `query` (String) Free-text search in the name.
 
 ### Read-Only
