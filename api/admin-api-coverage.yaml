@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Coverage of the Admin API (api/openapi/admin.yaml) by this provider
-# (FR-ADM-06, FR-ADM-07; ADR-0070 decisions 5 and 6 and ADR-0083 decision 7
+# (FR-ADM-06, FR-ADM-07; ADR-0070 decisions 5 and 6 and ADR-0083 decision 7 (proposed)
 # of zerorayhq/zeroray).
 #
 # Every operation of admin.yaml is accounted for here exactly once as
@@ -13,17 +13,24 @@
 #   - admin.yaml has an operation that is neither covered nor excluded (for
 #     example a new mutable resource after scripts/refresh-admin-api.sh),
 #   - an entry names an operation that admin.yaml does not have any more,
-#   - a covered operation is not called by the provider's code,
+#   - a covered operation is not called by the provider's code, or an
+#     excluded one is,
 #   - a type below is not registered by the provider, or the provider
 #     registers a type that is not listed here,
-#   - a mutable resource (an operation with a required If-Match) is excluded
-#     without a data source that reads its collection, or a resource that
-#     manages one names no registered data source,
+#   - a mutable resource (an operation with a required If-Match, on the
+#     operation or its path item) is excluded without a data source that
+#     reads its collection, or a resource that manages one names no
+#     registered data source that reads its collection (or, for a
+#     sub-resource without a list operation, the collection in `reads`),
 #   - an exclusion has no reason.
 #
 # The check reads the vendored admin.yaml by default; ZERORAY_ADMIN_YAML
 # points it at another copy, for example the main branch of
 # zerorayhq/zeroray (workflow admin-api-coverage.yml).
+#
+# Whether an operation is called is checked for the provider package as a
+# whole: some non-test code must call the generated client method (comments
+# and strings do not count), not necessarily the code of the type listed.
 #
 # Keys are operationIds. An operation may be covered by several types (a
 # resource and the data source that reads the same object), but never be
@@ -40,6 +47,7 @@ resources:
     # The policy assignment has no list or read operation of its own: the
     # application carries policy_id.
     data_source: zeroray_applications
+    reads: /applications
     operations: [assignApplicationPolicy, getApplication]
   zeroray_policy:
     data_source: zeroray_policies
