@@ -133,7 +133,7 @@ gpg --verify terraform-provider-zeroray_0.1.0_SHA256SUMS.sig terraform-provider-
 shasum -a 256 --ignore-missing -c terraform-provider-zeroray_0.1.0_SHA256SUMS
 gh release view v0.1.0 --repo "$REPO" --json assets --jq '.assets[].name'   # 13 zips, SHA256SUMS, .sig, manifest
 gh release edit v0.1.0 --repo "$REPO" --draft=false --latest \
-  --notes "First release. Supports ZeroRay 0.1.x: Admin API v1, info.version 1.0.0 or later. See CHANGELOG.md."
+  --notes "First release. Supports ZeroRay releases that serve Admin API v1, info.version 1.0.0 or later (ZeroRay v0.1.0 and later). See CHANGELOG.md."
 ```
 
 ## 7. Submit to the OpenTofu registry
@@ -182,5 +182,5 @@ Check with Terraform 1.11 or later: the same `main.tf` as above and `terraform i
 
 - Update the status line in `README.md` and move the `Unreleased` entries of `CHANGELOG.md` under the version.
 - State the supported ZeroRay versions in the release notes and in `README.md`, "Supported ZeroRay versions", as
-  "Admin API v1, `info.version` 1.N or later" (ADR-0083 decision 7 of zerorayhq/zeroray), and keep the sentence in the
+  "Admin API v1, `info.version` 1.N or later" (ADR-0083 decision 7 of zerorayhq/zeroray, proposed), and keep the sentence in the
   provider description (`internal/provider/provider.go`, rendered into `docs/index.md`) in line with it.

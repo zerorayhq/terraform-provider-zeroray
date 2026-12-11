@@ -32,28 +32,39 @@ provider "zeroray" {
 
 | Provider | ZeroRay | Admin API | OpenTofu | Terraform |
 |---|---|---|---|---|
-| 0.x | 0.1.x | v1 (`/api/admin/v1`), `info.version` 1.0.x | 1.11 or later | 1.11 or later |
+| 0.1.x | v0.1.0 or later | v1 (`/api/admin/v1`), `info.version` 1.0.0 or later | 1.11 or later | 1.11 or later |
 
 The provider is generated from and tested against the Admin API description of the ZeroRay release recorded in
 `api/openapi/SOURCE`; the acceptance tests install exactly that release on k3d. CI runs the unit tests with OpenTofu
 1.13 and Terraform 1.11, the acceptance tests and examples with OpenTofu.
 
-**Compatibility policy** (ADR-0083 of zerorayhq/zeroray). Within Admin API v1 the API only grows: new endpoints,
-optional members and new values of response enums, never removals or changed meanings. A provider release states
-the Admin API version it is built for as "Admin API v1, `info.version` 1.N or later". Once ZeroRay 1.0.0 has set the
-compatibility baseline, a provider built for Admin API 1.N works with every ZeroRay release that serves 1.N or later;
-a newer provider that uses an element added in 1.M needs a ZeroRay release that serves 1.M and says so in its
-changelog. Before ZeroRay 1.0.0 an approved breaking change of the Admin API is still possible and is announced on
-the provider's issue. In line with the policy, the provider accepts response enum values it does not know: values it
-reads back are passed through to state and data sources and never validated against a list of allowed values
-(`TestUnknownResponseEnumValues`, `TestComputedAttributesAreNotValidated`).
+Provider 0.1.x supports ZeroRay releases that serve Admin API v1, `info.version` 1.0.0 or later (ZeroRay v0.1.0 and
+later). The compatibility promise holds from ZeroRay 1.0.0; before that, an approved breaking change is announced in
+the release notes.
+
+**Compatibility policy** (ADR-0083 of zerorayhq/zeroray, proposed). Within Admin API v1 the API only grows: new
+endpoints, optional members and new values of enums, never removals or changed meanings. A provider release states
+the Admin API version it is built for as "Admin API v1, `info.version` 1.N or later": it works with every ZeroRay
+release that serves 1.N or later, and a newer provider that uses an element added in 1.M needs a ZeroRay release that
+serves 1.M and says so in its changelog. The provider follows these rules:
+
+- **Values read back are never validated.** Response enum values the provider does not know are passed through to
+  state and data sources; computed attributes carry no validators (`TestUnknownResponseEnumValues`,
+  `TestComputedAttributesAreNotValidated`).
+- **Data source filters are not validated against known values.** Filter arguments such as
+  `zeroray_applications.protocol`, `zeroray_policies.kind` and `zeroray_rays.state` list the values known to this
+  provider in their descriptions but accept any value, so a filter can use a value that a newer ZeroRay added
+  (`TestDataSourceFiltersAcceptUnknownValues`).
+- **Configurable resource attributes are validated.** Arguments of resources and ephemeral resources reject values
+  this provider does not know at plan time, so that a typo fails early; using a value a newer ZeroRay added needs a
+  provider release that knows it.
 
 ## Requirements
 
 - OpenTofu 1.11 or later (or Terraform 1.11 or later): secrets are write-only attributes, and API and enrollment
   tokens are ephemeral resources.
-- ZeroRay 0.1.x (Admin API v1, `info.version` 1.0.x), whose Admin API matches `api/openapi/admin.yaml` (the release
-  and commit are recorded in `api/openapi/SOURCE`); see [Supported ZeroRay versions](#supported-zeroray-versions).
+- ZeroRay v0.1.0 or later (Admin API v1, `info.version` 1.0.0 or later). The provider is built from
+  `api/openapi/admin.yaml`, whose release and commit are recorded in `api/openapi/SOURCE`; see [Supported ZeroRay versions](#supported-zeroray-versions).
 - API tokens created in the admin UI or with `POST /api/admin/v1/api-tokens`. Section 5.9 of the ZeroRay specification
   separates the roles: a **System Administrator** token manages applications, ray groups, identity providers, settings,
   certificates, SIEM destinations and admin role mappings; a **Policy Administrator** token manages policies, policy
