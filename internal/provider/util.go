@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,6 +53,16 @@ func alloc[T any](p **T) *T {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// knownValues formats values as a Markdown list of code spans for a
+// description: "`a`, `b`, `c`".
+func knownValues(values []string) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = "`" + v + "`"
+	}
+	return strings.Join(quoted, ", ")
+}
 
 // strPtr returns the value of v, or nil when it is null or unknown.
 func strPtr(v types.String) *string {

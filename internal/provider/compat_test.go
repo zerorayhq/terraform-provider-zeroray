@@ -7,9 +7,11 @@ import (
 	"context"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -237,5 +239,70 @@ data "zeroray_identity_providers" "all" {}
 				),
 			},
 		},
+	})
+}
+
+// TestDataSourceFiltersAcceptUnknownValues: request enums grow within Admin
+// API v1 too, so data source filters carry no validator that rejects values
+// this provider does not know; their descriptions list the known values
+// instead. Configurable resource attributes keep their validators (README,
+// "Supported ZeroRay versions"; ADR-0083 decision 2, proposed; FR-ADM-06).
+func TestDataSourceFiltersAcceptUnknownValues(t *testing.T) {
+	ctx := context.Background()
+	for _, f := range New("test")().DataSources(ctx) {
+		d := f()
+		var md datasource.MetadataResponse
+		d.Metadata(ctx, datasource.MetadataRequest{ProviderTypeName: "zeroray"}, &md)
+		var s datasource.SchemaResponse
+		d.Schema(ctx, datasource.SchemaRequest{}, &s)
+		for name, a := range s.Schema.Attributes {
+			if !a.IsOptional() && !a.IsRequired() {
+				continue
+			}
+			sv, ok := a.(dsschema.StringAttribute)
+			if !ok {
+				continue
+			}
+			for _, v := range sv.Validators {
+				if strings.Contains(v.Description(ctx), "must be one of") {
+					t.Errorf("data source %s filter %s rejects values it does not know: %s", md.TypeName, name, v.Description(ctx))
+				}
+			}
+		}
+	}
+
+	f := newFakeAPI(t)
+	now := "2026-12-01T00:00:00Z"
+	f.seed("applications", map[string]any{
+		"name": "Database", "slug": "db", "protocol": "postgres", "ray_group_id": "0193a5e0-0000-7000-8000-000000000001",
+		"enabled": true, "policy_id": nil, "target": map[string]any{"host": "db.internal", "port": float64(5432)},
+		"created_at": now, "updated_at": now,
+	})
+	f.seed("policies", map[string]any{
+		"name": "template", "kind": "template", "enabled": true, "version": float64(1),
+		"document":   map[string]any{"schema": "zeroray.policy/v1", "root": map[string]any{"type": "allow"}},
+		"created_at": now, "updated_at": now,
+	})
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: fakeProviderConfig(f) + `
+data "zeroray_applications" "pg" {
+  protocol = "postgres"
+}
+data "zeroray_policies" "templates" {
+  kind = "template"
+}
+data "zeroray_rays" "hibernating" {
+  state = "hibernating"
+}
+`,
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("data.zeroray_applications.pg", "applications.#", "1"),
+				resource.TestCheckResourceAttr("data.zeroray_applications.pg", "applications.0.slug", "db"),
+				resource.TestCheckResourceAttr("data.zeroray_policies.templates", "policies.#", "1"),
+				resource.TestCheckResourceAttr("data.zeroray_rays.hibernating", "rays.#", "0"),
+			),
+		}},
 	})
 }

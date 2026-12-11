@@ -25,7 +25,7 @@ data "zeroray_rays" "offline" {
 ### Optional
 
 - `ray_group_id` (String) Only rays of this ray group.
-- `state` (String) Only rays in this state.
+- `state` (String) Only rays in this state. Values known to this provider: `online`, `offline`, `draining`, `revoked`. Other values are passed to ZeroRay unchanged (ADR-0083).
 
 ### Read-Only
 
