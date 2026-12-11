@@ -3,11 +3,14 @@
 page_title: "ZeroRay Provider"
 description: |-
   Manages ZeroRay through its Admin API with an API token. Create the token in the admin UI or with POST /api/admin/v1/api-tokens; its role decides which resources the provider may change (System Administrator for most resources, Policy Administrator for policies, policy assignments and webhook endpoints). Use two provider configurations with alias when one configuration manages both.
+  Supported ZeroRay versions: provider 0.x supports ZeroRay 0.1.x, which serves Admin API v1 (/api/admin/v1, info.version 1.0.x). Admin API v1 only grows (ADR-0083 of zerorayhq/zeroray): once ZeroRay 1.0.0 has set the compatibility baseline, a provider built for Admin API 1.N works with every ZeroRay release that serves 1.N or later.
 ---
 
 # ZeroRay Provider
 
 Manages ZeroRay through its Admin API with an API token. Create the token in the admin UI or with `POST /api/admin/v1/api-tokens`; its role decides which resources the provider may change (System Administrator for most resources, Policy Administrator for policies, policy assignments and webhook endpoints). Use two provider configurations with `alias` when one configuration manages both.
+
+Supported ZeroRay versions: provider 0.x supports ZeroRay 0.1.x, which serves Admin API v1 (`/api/admin/v1`, `info.version` 1.0.x). Admin API v1 only grows (ADR-0083 of zerorayhq/zeroray): once ZeroRay 1.0.0 has set the compatibility baseline, a provider built for Admin API 1.N works with every ZeroRay release that serves 1.N or later.
 
 ## Example Usage
 

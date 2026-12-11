@@ -28,22 +28,32 @@ provider "zeroray" {
 
 `tofu init` installs it from `registry.opentofu.org`, `terraform init` from `registry.terraform.io`.
 
-## Compatibility
+## Supported ZeroRay versions
 
-| Provider | ZeroRay | OpenTofu | Terraform |
-|---|---|---|---|
-| 0.1.x | v0.1.0 (Admin API `/api/admin/v1` of zerorayhq/zeroray v0.1.0) | 1.11 or later | 1.11 or later |
+| Provider | ZeroRay | Admin API | OpenTofu | Terraform |
+|---|---|---|---|---|
+| 0.x | 0.1.x | v1 (`/api/admin/v1`), `info.version` 1.0.x | 1.11 or later | 1.11 or later |
 
 The provider is generated from and tested against the Admin API description of the ZeroRay release recorded in
 `api/openapi/SOURCE`; the acceptance tests install exactly that release on k3d. CI runs the unit tests with OpenTofu
 1.13 and Terraform 1.11, the acceptance tests and examples with OpenTofu.
 
+**Compatibility policy** (ADR-0083 of zerorayhq/zeroray). Within Admin API v1 the API only grows: new endpoints,
+optional members and new values of response enums, never removals or changed meanings. A provider release states
+the Admin API version it is built for as "Admin API v1, `info.version` 1.N or later". Once ZeroRay 1.0.0 has set the
+compatibility baseline, a provider built for Admin API 1.N works with every ZeroRay release that serves 1.N or later;
+a newer provider that uses an element added in 1.M needs a ZeroRay release that serves 1.M and says so in its
+changelog. Before ZeroRay 1.0.0 an approved breaking change of the Admin API is still possible and is announced on
+the provider's issue. In line with the policy, the provider accepts response enum values it does not know: values it
+reads back are passed through to state and data sources and never validated against a list of allowed values
+(`TestUnknownResponseEnumValues`, `TestComputedAttributesAreNotValidated`).
+
 ## Requirements
 
 - OpenTofu 1.11 or later (or Terraform 1.11 or later): secrets are write-only attributes, and API and enrollment
   tokens are ephemeral resources.
-- ZeroRay v0.1.0, whose Admin API matches `api/openapi/admin.yaml` (the release and commit are recorded in
-  `api/openapi/SOURCE`).
+- ZeroRay 0.1.x (Admin API v1, `info.version` 1.0.x), whose Admin API matches `api/openapi/admin.yaml` (the release
+  and commit are recorded in `api/openapi/SOURCE`); see [Supported ZeroRay versions](#supported-zeroray-versions).
 - API tokens created in the admin UI or with `POST /api/admin/v1/api-tokens`. Section 5.9 of the ZeroRay specification
   separates the roles: a **System Administrator** token manages applications, ray groups, identity providers, settings,
   certificates, SIEM destinations and admin role mappings; a **Policy Administrator** token manages policies, policy
@@ -104,12 +114,13 @@ Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, 
 and from phase 2 `zeroray_identity_providers`, `zeroray_data_planes`, `zeroray_webhook_endpoints` (Policy
 Administrator), `zeroray_siem_destinations`, `zeroray_admin_role_mappings`, `zeroray_certificates` and
 `zeroray_settings`. Every collection the provider manages, or deliberately leaves unmanaged, has a data source, so a
-configuration can refer to objects it does not manage; `TestEveryMutableResourceHasAProviderResource` enforces this.
+configuration can refer to objects it does not manage; `TestAdminAPICoverage` enforces this.
 
 ### Not managed as resources
 
-Rays and data planes have mutable resources in `admin.yaml`; the coverage test (below) lists them as deliberately
-not managed:
+Every Admin API operation the provider does not use is listed with its reason in
+[`api/admin-api-coverage.yaml`](api/admin-api-coverage.yaml) (see [Admin API coverage](#admin-api-coverage)). Rays and
+data planes have mutable resources in `admin.yaml` and are deliberately not managed:
 
 - **Rays** (`/rays`): a ray record is created when a ray enrolls with an enrollment token, not through the Admin API.
   The API can only rename a ray or change its description, and delete it after it was revoked (409 otherwise). A
@@ -180,9 +191,25 @@ scripts/refresh-admin-api.sh <commit, tag or branch of zerorayhq/zeroray>
 make docs test
 ```
 
-`TestEveryMutableResourceHasAProviderResource` fails when `admin.yaml` has a mutable resource (an operation with a
-required `If-Match`) or a top-level collection with a create operation that neither a provider resource, an ephemeral
-resource, the list of collections not managed as resources nor the list of pending decisions covers.
+### Admin API coverage
+
+[`api/admin-api-coverage.yaml`](api/admin-api-coverage.yaml) accounts for every operation of `admin.yaml` (by
+`operationId`): it is used by a resource, an ephemeral resource or a data source, or it is excluded with a reason
+(FR-ADM-06, ADR-0070 decisions 5 and 6). `TestAdminAPICoverage`, part of `make test` and CI, fails when
+
+- `admin.yaml` has an operation that the file neither covers nor excludes, for example a new mutable resource after
+  `scripts/refresh-admin-api.sh`;
+- an entry names an operation that `admin.yaml` no longer has, or a covered operation that the provider's code never
+  calls;
+- the provider registers a resource, ephemeral resource or data source that the file does not list, or the file lists
+  one that the provider does not register;
+- a mutable resource (an operation with a required `If-Match`) is managed by a resource without a data source, or
+  excluded without a data source that reads its collection;
+- an exclusion has no reason.
+
+`ZERORAY_ADMIN_YAML=<file> go test -run TestAdminAPICoverage ./internal/provider/` checks another copy of `admin.yaml`.
+The workflow `.github/workflows/admin-api-coverage.yml` does this weekly, and on demand for any ref, with `admin.yaml`
+of zerorayhq/zeroray `main`, so that a new resource shows up before the provider moves to that version.
 
 ### Acceptance tests
 
