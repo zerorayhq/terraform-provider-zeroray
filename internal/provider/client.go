@@ -99,6 +99,16 @@ func check(op string, err error, res any, want int) error {
 	return apiErrorFrom(op, resp, body)
 }
 
+// jsonBody returns the decoded JSON body of a successful response, or an
+// error when the response carried none (for example a body that is not
+// application/json), so that callers never dereference a nil body.
+func jsonBody[T any](op string, v *T) (*T, error) {
+	if v == nil {
+		return nil, fmt.Errorf("%s: the response has status 200 but no JSON body", op)
+	}
+	return v, nil
+}
+
 // apiErrorFrom builds the *apiError of a response with an unexpected
 // status, with its problem details when it has any.
 func apiErrorFrom(op string, resp *http.Response, body []byte) *apiError {

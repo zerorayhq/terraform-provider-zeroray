@@ -443,15 +443,20 @@ func TestManagedByPlanWarnings(t *testing.T) {
 		wantWarning string // "" for none
 		wantMarker  string // "unknown", "null" or the tool
 	}{
-		"other tool, no change":   {model("dc", operator), model("dc", operator), "", "changes made outside that tool", "kubernetes-operator"},
-		"other tool, change":      {model("dc", operator), model("dc2", operator), "", "this plan changes it", "kubernetes-operator"},
-		"other tool, destroy":     {model("dc", operator), nil, "", "this plan deletes a resource", ""},
-		"no marker, change":       {model("dc", none), model("dc2", none), "", "", "unknown"},
-		"no marker, no change":    {model("dc", none), model("dc", none), "", "", "null"},
-		"own marker, change":      {model("dc", testMarker("opentofu", "a")), model("dc2", testMarker("opentofu", "a")), "a", "", "opentofu"},
-		"own marker, no id set":   {model("dc", testMarker("opentofu", "a")), model("dc2", testMarker("opentofu", "a")), "", "", "opentofu"},
-		"own marker, new id":      {model("dc", testMarker("opentofu", "a")), model("dc2", testMarker("opentofu", "a")), "b", "", "unknown"},
-		"own marker, new id only": {model("dc", testMarker("opentofu", "a")), model("dc", testMarker("opentofu", "a")), "b", "", "opentofu"},
+		"other tool, no change": {model("dc", operator), model("dc", operator), "", "changes made outside that tool", "kubernetes-operator"},
+		"other tool, change":    {model("dc", operator), model("dc2", operator), "", "this plan changes it", "kubernetes-operator"},
+		"other tool, destroy":   {model("dc", operator), nil, "", "this plan deletes a resource", ""},
+		"no marker, change":     {model("dc", none), model("dc2", none), "", "", "unknown"},
+		"no marker, no change":  {model("dc", none), model("dc", none), "", "", "null"},
+		"own marker, change":    {model("dc", testMarker("opentofu", "a")), model("dc2", testMarker("opentofu", "a")), "a", "", "opentofu"},
+		"own marker, no id set": {model("dc", testMarker("opentofu", "a")), model("dc2", testMarker("opentofu", "a")), "", "", "opentofu"},
+		// Another configuration's id (or a renamed managed_by_id): the plan
+		// warns and still rewrites the marker with the next change.
+		"own marker, new id":       {model("dc", testMarker("opentofu", "a")), model("dc2", testMarker("opentofu", "a")), "b", "This plan rewrites the marker", "unknown"},
+		"own marker, new id only":  {model("dc", testMarker("opentofu", "a")), model("dc", testMarker("opentofu", "a")), "b", "The next change applied to it rewrites", "opentofu"},
+		"own marker, new id, gone": {model("dc", testMarker("opentofu", "a")), nil, "b", "This plan deletes it", ""},
+		"own marker, same id gone": {model("dc", testMarker("opentofu", "a")), nil, "a", "", ""},
+		"own marker without id":    {model("dc", testMarker("opentofu", "")), model("dc2", testMarker("opentofu", "")), "b", "", "unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := &rayGroupResource{c: &client{managedByID: tc.managedByID}}
@@ -468,9 +473,15 @@ func TestManagedByPlanWarnings(t *testing.T) {
 			switch {
 			case tc.wantWarning == "" && w != "":
 				t.Errorf("unexpected warning: %s", w)
-			case tc.wantWarning != "" && (!strings.Contains(w, "Managed by another tool") || !strings.Contains(w, tc.wantWarning) ||
-				!strings.Contains(w, `"kubernetes-operator"`)):
+			case tc.wantWarning != "" && !strings.Contains(w, tc.wantWarning):
 				t.Errorf("want a warning with %q, got %q", tc.wantWarning, w)
+			case tc.wantWarning != "" && isForeign(markerOf(tc.state.ManagedBy)) &&
+				(!strings.Contains(w, "Managed by another tool") || !strings.Contains(w, `"kubernetes-operator"`)):
+				t.Errorf("want a warning about the other tool, got %q", w)
+			case tc.wantWarning != "" && !isForeign(markerOf(tc.state.ManagedBy)) &&
+				(!strings.Contains(w, "Managed by another OpenTofu configuration") ||
+					!strings.Contains(w, `managed by another OpenTofu configuration (id "a")`)):
+				t.Errorf("want a warning about the other configuration, got %q", w)
 			}
 			if tc.plan == nil {
 				return
@@ -497,8 +508,9 @@ func TestManagedByPlanWarnings(t *testing.T) {
 	}
 }
 
-// TestManagedByImportWarning: importing an object that another tool manages
-// warns; one with the provider's own marker or none does not (FR-ADM-06).
+// TestManagedByImportWarning: importing an object that another tool or
+// another OpenTofu configuration manages warns; one with the provider's own
+// marker or none does not (FR-ADM-06).
 func TestManagedByImportWarning(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeAPI(t)
@@ -524,13 +536,16 @@ func TestManagedByImportWarning(t *testing.T) {
 	}
 	var sr fwresource.SchemaResponse
 	newRayGroupResource().Schema(ctx, fwresource.SchemaRequest{}, &sr)
+	c.managedByID = "y"
 	for name, tc := range map[string]struct {
 		marker any
-		warn   bool
+		warn   string // the warning's summary, "" for none
 	}{
-		"operator": {operatorMarker, true},
-		"opentofu": {map[string]any{"tool": "opentofu", "id": "x"}, false},
-		"none":     {nil, false},
+		"operator":          {operatorMarker, "Managed by another tool"},
+		"opentofu other id": {map[string]any{"tool": "opentofu", "id": "x"}, `Managed by another OpenTofu configuration: The ray group "g-opentofu other id"`},
+		"opentofu same id":  {map[string]any{"tool": "opentofu", "id": "y"}, ""},
+		"opentofu no id":    {map[string]any{"tool": "opentofu"}, ""},
+		"none":              {nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			id := group("g-"+name, tc.marker)
@@ -541,9 +556,122 @@ func TestManagedByImportWarning(t *testing.T) {
 				t.Fatal(resp.Diagnostics)
 			}
 			w := warningsOf(resp.Diagnostics)
-			if tc.warn != strings.Contains(w, "Managed by another tool") {
-				t.Errorf("warning = %q, want a warning: %v", w, tc.warn)
+			switch {
+			case tc.warn == "" && w != "":
+				t.Errorf("unexpected warning: %q", w)
+			case tc.warn != "" && !strings.Contains(w, tc.warn):
+				t.Errorf("warning = %q, want %q", w, tc.warn)
+			case strings.Contains(tc.warn, "OpenTofu") && !strings.Contains(w, `(id "x")`):
+				t.Errorf("warning = %q does not name the other id", w)
 			}
 		})
 	}
+}
+
+// TestManagedByMarkerToWrite: the marker an update writes. The provider
+// writes its own marker over none and over its own marker with another id
+// (so that renaming managed_by_id works, with a warning in plan and
+// import), and never over another tool's marker (FR-ADM-06, ADR-0085
+// decision 9).
+func TestManagedByMarkerToWrite(t *testing.T) {
+	s := func(v string) *string { return &v }
+	for name, tc := range map[string]struct {
+		managedByID string
+		cur         *adminapi.ManagedBy
+		want        *adminapi.ManagedBy
+		otherID     string // "" when otherConfigID reports none
+	}{
+		"none, no id":            {"", nil, &adminapi.ManagedBy{Tool: "opentofu"}, ""},
+		"none, id":               {"a", nil, &adminapi.ManagedBy{Tool: "opentofu", Id: s("a")}, ""},
+		"other tool":             {"a", &adminapi.ManagedBy{Tool: "kubernetes-operator", Id: s("x")}, nil, ""},
+		"own, same id":           {"a", &adminapi.ManagedBy{Tool: "opentofu", Id: s("a")}, nil, ""},
+		"own, other id":          {"a", &adminapi.ManagedBy{Tool: "opentofu", Id: s("b")}, &adminapi.ManagedBy{Tool: "opentofu", Id: s("a")}, "b"},
+		"own without id, id set": {"a", &adminapi.ManagedBy{Tool: "opentofu"}, &adminapi.ManagedBy{Tool: "opentofu", Id: s("a")}, ""},
+		"own, id unset":          {"", &adminapi.ManagedBy{Tool: "opentofu", Id: s("b")}, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &client{managedByID: tc.managedByID}
+			got := c.markerToWrite(tc.cur)
+			if !jsonDeepEqual(got, tc.want) {
+				t.Errorf("markerToWrite = %+v, want %+v", got, tc.want)
+			}
+			other, ok := c.otherConfigID(tc.cur)
+			if ok != (tc.otherID != "") || other != tc.otherID {
+				t.Errorf("otherConfigID = %q, %v, want %q", other, ok, tc.otherID)
+			}
+		})
+	}
+}
+
+// TestApplicationStaleETagMarkerChanged: when the stored ETag is stale and
+// only the ownership marker changed on the server (another tool claimed the
+// application), the update fails with the drift message and sends no merge
+// patch, so that the provider never overwrites the claim (FR-ADM-06,
+// ADR-0085 decision 9).
+func TestApplicationStaleETagMarkerChanged(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeAPI(t)
+	var sr fwresource.SchemaResponse
+	newApplicationResource().Schema(ctx, fwresource.SchemaRequest{}, &sr)
+	run := func(appID string) error {
+		c, err := newClient(f.URL()+adminAPIPath, fakeToken, "test", http.DefaultClient)
+		if err != nil {
+			return err
+		}
+		c.managedByID = testManagedByID
+		r := &applicationResource{c: c}
+		// The state as a refresh would store it, with the ETag of now.
+		st := tfsdk.State{Schema: sr.Schema, Raw: tftypes.NewValue(sr.Schema.Type().TerraformType(ctx), nil)}
+		if d := st.SetAttribute(ctx, path.Root("id"), appID); d.HasError() {
+			return fmt.Errorf("%v", d)
+		}
+		read := &fwresource.ReadResponse{State: st}
+		r.Read(ctx, fwresource.ReadRequest{State: st}, read)
+		if read.Diagnostics.HasError() {
+			return fmt.Errorf("read: %v", read.Diagnostics)
+		}
+		state := read.State
+		// The operator claims the application: the marker and the ETag change.
+		f.mutate("applications", appID, map[string]any{"managed_by": operatorMarker})
+		patches := patchCount(f, "applications/"+appID)
+		plan := tfsdk.Plan{Schema: sr.Schema, Raw: state.Raw.Copy()}
+		if d := plan.SetAttribute(ctx, path.Root("name"), "Intranet renamed"); d.HasError() {
+			return fmt.Errorf("%v", d)
+		}
+		resp := &fwresource.UpdateResponse{State: tfsdk.State{Schema: sr.Schema, Raw: state.Raw.Copy()}}
+		r.Update(ctx, fwresource.UpdateRequest{
+			State: state, Plan: plan, Config: tfsdk.Config{Schema: sr.Schema, Raw: plan.Raw},
+		}, resp)
+		if !resp.Diagnostics.HasError() {
+			return fmt.Errorf("update succeeded, want the drift error")
+		}
+		var msgs strings.Builder
+		for _, e := range resp.Diagnostics.Errors() {
+			msgs.WriteString(e.Summary() + ": " + e.Detail() + "\n")
+		}
+		if !strings.Contains(msgs.String(), "Application changed outside this configuration") {
+			return fmt.Errorf("errors %q, want the drift error", msgs.String())
+		}
+		if n := patchCount(f, "applications/"+appID); n != patches {
+			return fmt.Errorf("the application was patched %d times after the claim, want none", n-patches)
+		}
+		if o := f.object("applications", appID); !jsonDeepEqual(o["managed_by"], operatorMarker) || o["name"] != "Intranet" {
+			return fmt.Errorf("the application changed: %v", o)
+		}
+		return nil
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: managedProviderConfig(f, testManagedByID) + managedResources(""),
+			Check: resource.TestCheckResourceAttrWith("zeroray_application.web", "id", func(id string) error {
+				return run(id)
+			}),
+		}, {
+			// A refresh takes the claim over into the state, so the destroy
+			// at the end works.
+			Config: managedProviderConfig(f, testManagedByID) + managedResources(""),
+			Check:  resource.TestCheckResourceAttr("zeroray_application.web", "managed_by.tool", "kubernetes-operator"),
+		}},
+	})
 }

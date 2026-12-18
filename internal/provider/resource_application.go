@@ -375,7 +375,7 @@ func (r *applicationResource) Configure(_ context.Context, req resource.Configur
 func (r *applicationResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	if r.c != nil {
 		if a, err := r.get(ctx, req.ID); err == nil {
-			importMarker(&resp.Diagnostics, fmt.Sprintf("application %q (%s)", a.Slug, req.ID), a.ManagedBy)
+			importMarker(r.c, &resp.Diagnostics, fmt.Sprintf("application %q (%s)", a.Slug, req.ID), a.ManagedBy)
 		}
 	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
@@ -673,7 +673,7 @@ func getApplication(ctx context.Context, c *client, rawID string) (*adminapi.App
 	if err = check("read application", err, res, http.StatusOK); err != nil {
 		return nil, err
 	}
-	return res.JSON200, nil
+	return jsonBody("read application", res.JSON200)
 }
 
 func (r *applicationResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -792,7 +792,10 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 			addAPIError(&resp.Diagnostics, "Cannot update application", state.what(), err)
 			return
 		}
-		a = res.JSON200
+		if a, err = jsonBody("update application", res.JSON200); err != nil {
+			addAPIError(&resp.Diagnostics, "Cannot update application", state.what(), err)
+			return
+		}
 	} else {
 		// Nothing to send.
 		if a, err = r.get(ctx, state.ID.ValueString()); err != nil {

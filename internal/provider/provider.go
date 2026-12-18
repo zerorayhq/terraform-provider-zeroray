@@ -129,7 +129,10 @@ func (p *zerorayProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 					"administrators can see where a resource is managed. At most 512 characters. The provider cannot see " +
 					"resource addresses, so the same value marks every resource of this provider configuration. Unset, " +
 					"the marker has no `id`. Changing it rewrites the `id` of the provider's own markers with the next " +
-					"change applied to each resource. Defaults to the environment variable `" + EnvManaged + "`.",
+					"change applied to each resource; the plan and import warn about a marker with another `id`, which can also " +
+					"mean that another configuration manages the resource. Unsetting it later keeps the existing `id` of " +
+					"the markers: the provider writes a marker without `id` only to objects that have none. Defaults to " +
+					"the environment variable `" + EnvManaged + "`.",
 			},
 		},
 	}

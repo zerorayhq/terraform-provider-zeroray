@@ -83,7 +83,12 @@ func (r *rayGroupResource) ImportState(ctx context.Context, req resource.ImportS
 	if id, err := parseID(req.ID); err == nil && r.c != nil {
 		res, err := r.c.api.GetRayGroupWithResponse(ctx, id)
 		if check("read ray group", err, res, http.StatusOK) == nil {
-			importMarker(&resp.Diagnostics, fmt.Sprintf("ray group %q (%s)", res.JSON200.Name, req.ID), res.JSON200.ManagedBy)
+			g, err := jsonBody("read ray group", res.JSON200)
+			if err != nil {
+				resp.Diagnostics.AddError("Cannot import ray group", err.Error())
+				return
+			}
+			importMarker(r.c, &resp.Diagnostics, fmt.Sprintf("ray group %q (%s)", g.Name, req.ID), g.ManagedBy)
 		}
 	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
@@ -156,7 +161,12 @@ func (r *rayGroupResource) Read(ctx context.Context, req resource.ReadRequest, r
 		addAPIError(&resp.Diagnostics, "Cannot read ray group", state.what(), err)
 		return
 	}
-	state.fill(res.JSON200, &resp.Diagnostics)
+	g, err := jsonBody("read ray group", res.JSON200)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Cannot read ray group", state.what(), err)
+		return
+	}
+	state.fill(g, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -187,7 +197,12 @@ func (r *rayGroupResource) Update(ctx context.Context, req resource.UpdateReques
 		addAPIError(&resp.Diagnostics, "Cannot update ray group", state.what(), err)
 		return
 	}
-	plan.fill(res.JSON200, &resp.Diagnostics)
+	g, err := jsonBody("update ray group", res.JSON200)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Cannot update ray group", state.what(), err)
+		return
+	}
+	plan.fill(g, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

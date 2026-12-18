@@ -134,7 +134,12 @@ func (r *policyResource) ImportState(ctx context.Context, req resource.ImportSta
 	if id, err := parseID(req.ID); err == nil && r.c != nil {
 		res, err := r.c.api.GetPolicyWithResponse(ctx, id)
 		if check("read policy", err, res, http.StatusOK) == nil {
-			importMarker(&resp.Diagnostics, fmt.Sprintf("policy %q (%s)", res.JSON200.Name, req.ID), res.JSON200.ManagedBy)
+			p, err := jsonBody("read policy", res.JSON200)
+			if err != nil {
+				resp.Diagnostics.AddError("Cannot import policy", err.Error())
+				return
+			}
+			importMarker(r.c, &resp.Diagnostics, fmt.Sprintf("policy %q (%s)", p.Name, req.ID), p.ManagedBy)
 		}
 	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
@@ -288,7 +293,12 @@ func (r *policyResource) Read(ctx context.Context, req resource.ReadRequest, res
 		addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
 		return
 	}
-	state.fill(ctx, res.JSON200, res.Body, &resp.Diagnostics)
+	p, err := jsonBody("read policy", res.JSON200)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
+		return
+	}
+	state.fill(ctx, p, res.Body, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -359,6 +369,11 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	// Keep the configured document string; fill replaces it only when the
 	// API returned a different document.
+	if p == nil {
+		addAPIError(&resp.Diagnostics, "Cannot update policy", state.what(),
+			fmt.Errorf("update policy: the response has status 200 but no JSON body"))
+		return
+	}
 	plan.fill(ctx, p, raw, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }

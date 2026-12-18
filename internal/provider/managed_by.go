@@ -194,6 +194,27 @@ func foreignMarkerWarning(diags *diag.Diagnostics, what string, m *adminapi.Mana
 			"setting tool \"opentofu\" in the admin UI or the Admin API.", what, m.Tool, id, action))
 }
 
+// otherConfigID returns the id of an opentofu marker that names another
+// provider configuration: managed_by_id is set and the marker carries a
+// different, non-null id. markerToWrite still rewrites such a marker, so
+// that renaming managed_by_id works; the provider only warns.
+func (c *client) otherConfigID(cur *adminapi.ManagedBy) (string, bool) {
+	if c == nil || c.managedByID == "" || cur == nil || cur.Tool != managedByTool || cur.Id == nil || *cur.Id == c.managedByID {
+		return "", false
+	}
+	return *cur.Id, true
+}
+
+// otherConfigWarning describes a resource whose opentofu marker names
+// another provider configuration.
+func otherConfigWarning(diags *diag.Diagnostics, what, other, own, action string) {
+	diags.AddAttributeWarning(path.Root("managed_by"), "Managed by another OpenTofu configuration",
+		fmt.Sprintf("The %s is managed by another OpenTofu configuration (id %q); this provider configuration has "+
+			"managed_by_id %q (managed_by, ADR-0085). %s If managed_by_id was renamed, this is expected. Otherwise two "+
+			"configurations manage the same resource and each may overwrite the changes of the other: remove it from "+
+			"one of them (a removed block or tofu state rm).", what, other, own, action))
+}
+
 // planManagedBy is called from ModifyPlan of the resources that carry the
 // marker. It warns when the prior state carries another tool's marker, and
 // plans managed_by as unknown when an update will write this provider's
@@ -210,11 +231,9 @@ func planManagedBy(ctx context.Context, c *client, what string, req resource.Mod
 	}
 	cur := markerOf(prior)
 	switch {
-	case req.Plan.Raw.IsNull():
-		if isForeign(cur) {
-			foreignMarkerWarning(&resp.Diagnostics, what, cur, "this plan deletes a resource that the other tool manages, "+
-				"which may create it again on its next sync.")
-		}
+	case req.Plan.Raw.IsNull() && isForeign(cur):
+		foreignMarkerWarning(&resp.Diagnostics, what, cur, "this plan deletes a resource that the other tool manages, "+
+			"which may create it again on its next sync.")
 		return
 	case isForeign(cur):
 		action := "changes made outside that tool are overwritten on its next sync."
@@ -222,6 +241,19 @@ func planManagedBy(ctx context.Context, c *client, what string, req resource.Mod
 			action = "this plan changes it, and that tool may overwrite the change on its next sync."
 		}
 		foreignMarkerWarning(&resp.Diagnostics, what, cur, action)
+		return
+	}
+	if other, ok := c.otherConfigID(cur); ok {
+		action := "The next change applied to it rewrites the marker with this configuration's id."
+		switch {
+		case req.Plan.Raw.IsNull():
+			action = "This plan deletes it."
+		case !req.Plan.Raw.Equal(req.State.Raw):
+			action = "This plan rewrites the marker with this configuration's id."
+		}
+		otherConfigWarning(&resp.Diagnostics, what, other, c.managedByID, action)
+	}
+	if req.Plan.Raw.IsNull() {
 		return
 	}
 	if req.Plan.Raw.Equal(req.State.Raw) || c.markerToWrite(cur) == nil {
@@ -245,11 +277,18 @@ func warnForeignOnApply(diags *diag.Diagnostics, what string, state types.Object
 }
 
 // importMarker reads the marker of an object being imported and warns when
-// another tool manages it. An opentofu marker is kept as it is; an object
-// without a marker gets this provider's marker with the next change.
-func importMarker(diags *diag.Diagnostics, what string, m *adminapi.ManagedBy) {
+// another tool, or another OpenTofu configuration (an opentofu marker with
+// an id other than managed_by_id), manages it. An opentofu marker is kept
+// until the next change, which writes this provider's marker as
+// markerToWrite decides; an object without a marker gets it the same way.
+func importMarker(c *client, diags *diag.Diagnostics, what string, m *adminapi.ManagedBy) {
 	if isForeign(m) {
 		foreignMarkerWarning(diags, what, m, "importing it makes two tools write the same resource, and each may "+
 			"overwrite the changes of the other.")
+		return
+	}
+	if other, ok := c.otherConfigID(m); ok {
+		otherConfigWarning(diags, what, other, c.managedByID,
+			"The next change applied to it after the import rewrites the marker with this configuration's id.")
 	}
 }

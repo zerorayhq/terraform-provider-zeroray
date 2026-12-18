@@ -15,9 +15,11 @@ REPO=zerorayhq/terraform-provider-zeroray
 
 `.github/workflows/release.yml` runs when a tag `v*` is pushed:
 
-1. `ci.yml` (build, vet, lint, unit tests with OpenTofu and Terraform, generated-code check) and `acceptance.yml`
+1. The job `Admin API pinned to a release tag` fails the release unless `ref` in `api/openapi/SOURCE` is a `v*` tag of
+   `zerorayhq/zeroray` (not a branch or a bare commit).
+2. `ci.yml` (build, vet, lint, unit tests with OpenTofu and Terraform, generated-code check) and `acceptance.yml`
    (ZeroRay on k3d, `TestAcc*`, the examples) run for the tagged commit.
-2. Only when both pass, the job `goreleaser` starts in the GitHub environment `release`, imports the key from the
+3. Only when both pass, the job `goreleaser` starts in the GitHub environment `release`, imports the key from the
    environment secrets `GPG_PRIVATE_KEY` and `PASSPHRASE` and runs GoReleaser, which creates a **draft** GitHub release
    with the assets both registries read:
    - `terraform-provider-zeroray_<version>_<os>_<arch>.zip` for darwin, linux, freebsd and windows (amd64, arm64,
@@ -112,6 +114,9 @@ gh api -X PUT "orgs/zerorayhq/public_members/$(gh api user --jq .login)"
 ```
 
 ## 5. Tag the release
+
+Before tagging, make sure `api/openapi/SOURCE` pins a ZeroRay release tag (`ref=v...`); if it does not, run
+`scripts/refresh-admin-api.sh <ZeroRay tag>` and merge the result first, or the release workflow fails.
 
 ```sh
 git fetch origin && git switch main && git pull --ff-only
