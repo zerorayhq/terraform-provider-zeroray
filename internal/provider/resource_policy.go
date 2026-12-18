@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -43,6 +44,8 @@ type policyModel struct {
 	Enabled     types.Bool   `tfsdk:"enabled"`
 	Document    jsonDoc      `tfsdk:"document"`
 	Version     types.Int64  `tfsdk:"version"`
+	UsedBy      types.Object `tfsdk:"used_by"`
+	UpdatedBy   types.String `tfsdk:"updated_by"`
 	ETag        types.String `tfsdk:"etag"`
 	CreatedAt   types.String `tfsdk:"created_at"`
 	UpdatedAt   types.String `tfsdk:"updated_at"`
@@ -96,6 +99,23 @@ func (r *policyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Computed:            true,
 				MarkdownDescription: "Current policy version; every document change creates a new one.",
 			},
+			"used_by": schema.SingleNestedAttribute{
+				Computed:            true,
+				MarkdownDescription: "Where the policy is used, or null.",
+				Attributes: map[string]schema.Attribute{
+					"applications": schema.ListAttribute{
+						Computed: true, ElementType: types.StringType,
+						MarkdownDescription: "IDs of the applications the policy is assigned to.",
+					},
+					"policies": schema.ListAttribute{
+						Computed: true, ElementType: types.StringType,
+						MarkdownDescription: "IDs of the policies that include this sub-policy through `ref` nodes.",
+					},
+				},
+			},
+			"updated_by": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Who made the last change (email address or API token name), or null.",
+			},
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
 			"updated_at": updatedAtAttribute(),
@@ -119,7 +139,7 @@ func (m *policyModel) what() string {
 // body: the document is taken from it as sent by the API, so that members
 // the generated type does not know are not lost. The document keeps the
 // prior string when it is the same JSON, so formatting never shows as drift.
-func (m *policyModel) fill(p *adminapi.Policy, body []byte, diags *diag.Diagnostics) {
+func (m *policyModel) fill(ctx context.Context, p *adminapi.Policy, body []byte, diags *diag.Diagnostics) {
 	m.ID = idValue(p.Id)
 	m.Name = types.StringValue(p.Name)
 	m.Description = optionalString(p.Description)
@@ -141,9 +161,37 @@ func (m *policyModel) fill(p *adminapi.Policy, body []byte, diags *diag.Diagnost
 		m.Document = jsonDocValue(doc)
 	}
 	m.Version = intValue(p.Version)
+	m.UsedBy = policyUsedBy(ctx, p, diags)
+	m.UpdatedBy = stringValue(p.UpdatedBy)
 	m.ETag = stringValue(p.Etag)
 	m.CreatedAt = timeValue(p.CreatedAt)
 	m.UpdatedAt = timeValue(p.UpdatedAt)
+}
+
+var policyUsedByTypes = map[string]attr.Type{
+	"applications": types.ListType{ElemType: types.StringType},
+	"policies":     types.ListType{ElemType: types.StringType},
+}
+
+// policyUsedBy maps used_by of the API policy; an absent list is empty.
+func policyUsedBy(ctx context.Context, p *adminapi.Policy, diags *diag.Diagnostics) types.Object {
+	if p.UsedBy == nil {
+		return types.ObjectNull(policyUsedByTypes)
+	}
+	ids := func(l *[]adminapi.ResourceId) types.List {
+		out := []string{}
+		if l != nil {
+			for _, id := range *l {
+				out = append(out, id.String())
+			}
+		}
+		return stringList(ctx, out, diags)
+	}
+	v, d := types.ObjectValue(policyUsedByTypes, map[string]attr.Value{
+		"applications": ids(p.UsedBy.Applications), "policies": ids(p.UsedBy.Policies),
+	})
+	diags.Append(d...)
+	return v
 }
 
 // policyRequestBody encodes a create or merge-patch body: the fields of the
@@ -192,7 +240,7 @@ func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest,
 		createFailed(ctx, resp, "Cannot create policy", fmt.Sprintf("policy %q", plan.Name.ValueString()), ref, err)
 		return
 	}
-	plan.fill(created, raw, &resp.Diagnostics)
+	plan.fill(ctx, created, raw, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -216,7 +264,7 @@ func (r *policyResource) Read(ctx context.Context, req resource.ReadRequest, res
 		addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
 		return
 	}
-	state.fill(res.JSON200, res.Body, &resp.Diagnostics)
+	state.fill(ctx, res.JSON200, res.Body, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -282,7 +330,7 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	// Keep the configured document string; fill replaces it only when the
 	// API returned a different document.
-	plan.fill(p, raw, &resp.Diagnostics)
+	plan.fill(ctx, p, raw, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

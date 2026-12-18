@@ -32,9 +32,12 @@ resource "zeroray_ray_group" "datacenter" {
 
 ### Read-Only
 
+- `application_count` (Number) Applications assigned to the group.
 - `created_at` (String) Creation time (RFC 3339).
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `id` (String) ID of the ray group (UUIDv7), assigned by ZeroRay. Use it to import the resource.
+- `online_count` (Number) Rays online now.
+- `ray_count` (Number) Enrolled rays.
 - `updated_at` (String) Time of the last change (RFC 3339).
 
 ## Import

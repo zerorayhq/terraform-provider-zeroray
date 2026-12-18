@@ -30,12 +30,15 @@ type rayGroupResource struct{ c *client }
 func newRayGroupResource() resource.Resource { return &rayGroupResource{} }
 
 type rayGroupModel struct {
-	ID          types.String `tfsdk:"id"`
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	ETag        types.String `tfsdk:"etag"`
-	CreatedAt   types.String `tfsdk:"created_at"`
-	UpdatedAt   types.String `tfsdk:"updated_at"`
+	ID               types.String `tfsdk:"id"`
+	Name             types.String `tfsdk:"name"`
+	Description      types.String `tfsdk:"description"`
+	RayCount         types.Int64  `tfsdk:"ray_count"`
+	OnlineCount      types.Int64  `tfsdk:"online_count"`
+	ApplicationCount types.Int64  `tfsdk:"application_count"`
+	ETag             types.String `tfsdk:"etag"`
+	CreatedAt        types.String `tfsdk:"created_at"`
+	UpdatedAt        types.String `tfsdk:"updated_at"`
 }
 
 func (r *rayGroupResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -58,9 +61,12 @@ func (r *rayGroupResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Validators:          []validator.String{stringvalidator.LengthBetween(1, 500)},
 				MarkdownDescription: "Free-text description.",
 			},
-			"etag":       etagAttribute(),
-			"created_at": createdAtAttribute(),
-			"updated_at": updatedAtAttribute(),
+			"ray_count":         schema.Int64Attribute{Computed: true, MarkdownDescription: "Enrolled rays."},
+			"online_count":      schema.Int64Attribute{Computed: true, MarkdownDescription: "Rays online now."},
+			"application_count": schema.Int64Attribute{Computed: true, MarkdownDescription: "Applications assigned to the group."},
+			"etag":              etagAttribute(),
+			"created_at":        createdAtAttribute(),
+			"updated_at":        updatedAtAttribute(),
 		},
 	}
 }
@@ -77,6 +83,9 @@ func (m *rayGroupModel) fill(g *adminapi.RayGroup) {
 	m.ID = idValue(g.Id)
 	m.Name = types.StringValue(g.Name)
 	m.Description = optionalString(g.Description)
+	m.RayCount = intValue(g.RayCount)
+	m.OnlineCount = intValue(g.OnlineCount)
+	m.ApplicationCount = intValue(g.ApplicationCount)
 	m.ETag = stringValue(g.Etag)
 	m.CreatedAt = timeValue(g.CreatedAt)
 	m.UpdatedAt = timeValue(g.UpdatedAt)

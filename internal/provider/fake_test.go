@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -261,10 +262,7 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 		i := start
 		for ; i < len(ids) && len(items) < f.pageSize; i++ {
 			o := f.objects[coll][ids[i]]
-			if q := r.URL.Query().Get("protocol"); q != "" && o["protocol"] != q {
-				continue
-			}
-			if q := r.URL.Query().Get("kind"); q != "" && o["kind"] != q {
+			if !matchesQuery(o, r.URL.Query()) {
 				continue
 			}
 			items = append(items, f.view(coll, o))
@@ -324,6 +322,43 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 	default:
 		problem(w, http.StatusMethodNotAllowed, "method-not-allowed", "Method not allowed", coll)
 	}
+}
+
+// matchesQuery applies the filters of a list operation, like the control
+// plane: every query parameter other than cursor and limit must match the
+// member of the same name (user_id matches user.id), and q is a
+// case-insensitive substring of name, display_name or slug. Values are
+// compared as sent, so a filter value this fake does not know as an enum
+// value still filters (ADR-0083).
+func matchesQuery(o map[string]any, q url.Values) bool {
+	for k, vs := range q {
+		v := vs[0]
+		switch k {
+		case "cursor", "limit":
+			continue
+		case "q":
+			found := false
+			for _, m := range []string{"name", "display_name", "slug"} {
+				if s, ok := o[m].(string); ok && strings.Contains(strings.ToLower(s), strings.ToLower(v)) {
+					found = true
+				}
+			}
+			if !found {
+				return false
+			}
+			continue
+		case "user_id":
+			u, _ := o["user"].(map[string]any)
+			if u == nil || u["id"] != v {
+				return false
+			}
+			continue
+		}
+		if o[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *fakeAPI) serveObject(w http.ResponseWriter, r *http.Request, coll, id string) {
@@ -624,6 +659,13 @@ func (f *fakeAPI) derive(coll string, o, body map[string]any) {
 	case "applications":
 		if f != nil {
 			delete(o, "hostname")
+		}
+		// A changed target or protocol clears the pinned SSH host key
+		// (ADR-0050 decision 9 of zerorayhq/zeroray).
+		_, target := body["target"]
+		_, proto := body["protocol"]
+		if rm, ok := o["remote"].(map[string]any); ok && (target || proto) {
+			delete(rm, "ssh_host_key")
 		}
 	case "identity-providers":
 		// The effective claim: a keycloak provider without one uses sub.

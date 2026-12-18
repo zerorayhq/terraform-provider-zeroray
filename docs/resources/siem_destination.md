@@ -47,6 +47,9 @@ resource "zeroray_siem_destination" "soc" {
 - `created_at` (String) Creation time (RFC 3339).
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `id` (String) ID of the SIEM destination (UUIDv7), assigned by ZeroRay. Use it to import the resource.
+- `lag_events` (Number) Events not yet delivered, or null (`delivery` in the Admin API).
+- `last_error` (String) Last delivery error, or null (`delivery` in the Admin API).
+- `last_sent_at` (String) Time of the last delivered event (RFC 3339), or null (`delivery` in the Admin API).
 - `updated_at` (String) Time of the last change (RFC 3339).
 
 ## Import

@@ -184,3 +184,48 @@ Check with Terraform 1.11 or later: the same `main.tf` as above and `terraform i
 - State the supported ZeroRay versions in the release notes and in `README.md`, "Supported ZeroRay versions", as
   "Admin API v1, `info.version` 1.N or later" (ADR-0083 decision 7 of zerorayhq/zeroray, proposed), and keep the sentence in the
   provider description (`internal/provider/provider.go`, rendered into `docs/index.md`) in line with it.
+
+## Provider 1.0 readiness
+
+Provider 1.0 ([zerorayhq/zeroray#265](https://github.com/zerorayhq/zeroray/issues/265)) promises that a configuration
+written for 1.0 keeps working with every later 1.x provider and every ZeroRay release that serves Admin API v1,
+`info.version` 1.0.0 or later. That promise rests on ZeroRay's own: from release 1.0.0 on, `/api/admin/v1` only grows
+and nothing is removed or changes its meaning (ADR-0083 decisions 2, 5 and 7 of zerorayhq/zeroray). Before 1.0.0 an
+approved breaking change of the Admin API is still possible, so **provider 1.0 is cut only after ZeroRay 1.0.0 is
+released and freezes Admin API v1**, that is, once the compatibility baseline of zerorayhq/zeroray
+(`api/compat/baseline/baseline.yaml`) names `v1.0.0`. Until then the provider stays at 0.x.
+
+Checklist, in order:
+
+1. **ZeroRay 1.0.0 freezes Admin API v1.** ADR-0083 is accepted, ZeroRay `v1.0.0` is released, and the baseline
+   pull request (`make api-baseline RELEASE=v1.0.0`) is merged, so `api/compat/baseline/baseline.yaml` says
+   `release: v1.0.0`.
+2. **Release candidate.** While ZeroRay prepares 1.0.0, run the acceptance workflow against its release candidate
+   (`gh workflow run acceptance.yml --repo "$REPO" -f zeroray_ref=v1.0.0-rc.<n>`), and fix what fails in the provider
+   or, through a `contract-change` issue, in the Admin API before the baseline is set. A breaking change wanted for
+   v1 must land before the 1.0.0 baseline (ADR-0083 decision 8).
+3. **Vendor the 1.0.0 contract.** `scripts/refresh-admin-api.sh v1.0.0` and `make generate docs test`:
+   `api/openapi/SOURCE` names `v1.0.0`, `admin.yaml` has `info.version` 1.0.0 or later, and the acceptance workflow
+   installs ZeroRay 1.0.0 from then on.
+4. **Coverage.** `TestAdminAPICoverage` (`make test`) is green against the vendored 1.0.0 `admin.yaml`: every
+   operation is covered by a resource, ephemeral resource or data source, or excluded with a reason. Run it also
+   against `admin.yaml` of zerorayhq/zeroray `main` (workflow `admin-api-coverage.yml`) to see additions that are
+   coming.
+5. **Deprecations.** Every element of `admin.yaml` marked `deprecated: true` that the provider maps is deprecated in
+   the provider too (`DeprecationMessage` on the attribute, resource or data source), naming the replacement
+   (ADR-0083 decision 7).
+6. **Acceptance against 1.0.0.** The acceptance workflow passes for the release commit with ZeroRay 1.0.0 (the
+   release workflow runs it again for the tag).
+7. **CHANGELOG.** The `Unreleased` entries move under `1.0.0`, with a line that states the supported versions and
+   the provider's own promise from 1.0 on: no attribute, resource or data source is removed or renamed, and no
+   default or meaning changes, within 1.x; a breaking change needs provider 2.0.
+8. **Supported versions.** `README.md`, "Supported ZeroRay versions", gets the row
+
+   | Provider | ZeroRay | Admin API | OpenTofu | Terraform |
+   |---|---|---|---|---|
+   | 1.0.x | ZeroRay 1.0.0 or later | v1, `info.version` 1.0.0 or later | 1.11 or later | 1.11 or later |
+
+   and the provider description in `internal/provider/provider.go` (rendered into `docs/index.md` by `make docs`)
+   and the release notes say the same.
+9. **Tag.** Optionally tag a provider pre-release first (`v1.0.0-rc.1`, published as a pre-release), then `v1.0.0`
+   as in steps 5 and 6. The registries pick it up without a new submission.

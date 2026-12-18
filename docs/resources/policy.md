@@ -57,7 +57,17 @@ resource "zeroray_policy" "engineering" {
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `id` (String) ID of the policy (UUIDv7), assigned by ZeroRay. Use it to import the resource.
 - `updated_at` (String) Time of the last change (RFC 3339).
+- `updated_by` (String) Who made the last change (email address or API token name), or null.
+- `used_by` (Attributes) Where the policy is used, or null. (see [below for nested schema](#nestedatt--used_by))
 - `version` (Number) Current policy version; every document change creates a new one.
+
+<a id="nestedatt--used_by"></a>
+### Nested Schema for `used_by`
+
+Read-Only:
+
+- `applications` (List of String) IDs of the applications the policy is assigned to.
+- `policies` (List of String) IDs of the policies that include this sub-policy through `ref` nodes.
 
 ## Import
 

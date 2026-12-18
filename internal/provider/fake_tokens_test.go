@@ -7,7 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +29,20 @@ func (f *fakeAPI) serveTokens(w http.ResponseWriter, r *http.Request, parts []st
 			return
 		}
 		f.createToken(w, coll, body)
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		// One page, in ID (creation) order, without the secrets.
+		keys := slices.Sorted(maps.Keys(f.tokens))
+		items := []map[string]any{}
+		for _, k := range keys {
+			if !strings.HasPrefix(k, coll+"/") || !matchesQuery(f.tokens[k], r.URL.Query()) {
+				continue
+			}
+			v := deepCopy(f.tokens[k])
+			delete(v, "token")
+			items = append(items, v)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "next_cursor": nil})
 	case len(parts) == 2:
 		key := coll + "/" + parts[1]
 		o, ok := f.tokens[key]
@@ -173,4 +190,14 @@ func (f *fakeAPI) tokenEvents() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.tokenLog...)
+}
+
+// seedToken stores token metadata as if it had been created earlier, for
+// the list data sources; it has no secret.
+func (f *fakeAPI) seedToken(coll string, o map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := uuid.Must(uuid.NewV7()).String()
+	o["id"] = id
+	f.tokens[coll+"/"+id] = o
 }

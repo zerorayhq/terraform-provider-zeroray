@@ -4,7 +4,39 @@ All notable changes to the ZeroRay provider. Entries collect under "Unreleased" 
 
 ## Unreleased
 
-First release, **v0.1.0**, for ZeroRay v0.1.0.
+Toward provider 1.0, which covers Admin API v1 as ZeroRay 1.0.0 freezes it (zerorayhq/zeroray#265). Supports the same
+ZeroRay versions as 0.1.x: Admin API v1, `info.version` 1.0.0 or later.
+
+### Added
+
+- **Single-object data sources** (FR-ADM-06, ADR-0070 decision 5): `zeroray_application` and `zeroray_policy` read
+  one object by `id` or exact `name` (the list operations filter by name); `zeroray_identity_provider`,
+  `zeroray_ray_group`, `zeroray_webhook_endpoint`, `zeroray_siem_destination` and `zeroray_certificate` read one
+  object by `id`. Their attributes are those of the resource of the same name, read-only attributes included,
+  without write-only secrets and their version attributes.
+- **List data sources for runtime records** (FR-ADM-06): `zeroray_temporary_grants` (filters `status`, `user_id`,
+  `application_id`), and the token metadata `zeroray_api_tokens` (filter `role`) and `zeroray_enrollment_tokens`
+  (filters `ray_group_id`, `kind`, `state`). No data source returns a token secret; ZeroRay shows it only once,
+  to the ephemeral resource that creates the token.
+- **Read-only attributes on resources** (FR-ADM-06): `zeroray_certificate.last_renewed_at` and `secret_ref`;
+  `zeroray_policy.used_by` and `updated_by`; `zeroray_application.ssh_host_key` (`remote.ssh_host_key` in the
+  Admin API, the SSH host key pinned on first use); `zeroray_ray_group.ray_count`, `online_count` and
+  `application_count`; `zeroray_webhook_endpoint.last_success_at`, `last_error` and `last_error_at` (`health`);
+  `zeroray_siem_destination.last_sent_at`, `last_error` and `lag_events` (`delivery`). The names follow the list
+  data sources. They are computed only and change without a planned change when ZeroRay updates them.
+- `docs/releasing.md`: "Provider 1.0 readiness", the checklist for provider 1.0.
+
+### Changed
+
+- `api/admin-api-coverage.yaml` covers `listTemporaryGrants`, `listApiTokens` and `listEnrollmentTokens` and the
+  single-object reads of the managed collections.
+- The guard of `TestDataSourceFiltersAcceptUnknownValues` rejects any validator on an optional or required data
+  source attribute, and the test proves with non-matching objects that an unknown filter value reaches the Admin
+  API.
+
+## 0.1.0 (2026-12-11)
+
+First release, for ZeroRay v0.1.0.
 
 ### Added
 

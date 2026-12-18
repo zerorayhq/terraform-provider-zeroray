@@ -51,6 +51,8 @@ type certificateModel struct {
 	NotBefore              types.String `tfsdk:"not_before"`
 	NotAfter               types.String `tfsdk:"not_after"`
 	LastError              types.String `tfsdk:"last_error"`
+	LastRenewedAt          types.String `tfsdk:"last_renewed_at"`
+	SecretRef              types.String `tfsdk:"secret_ref"`
 	ETag                   types.String `tfsdk:"etag"`
 	CreatedAt              types.String `tfsdk:"created_at"`
 	UpdatedAt              types.String `tfsdk:"updated_at"`
@@ -151,6 +153,12 @@ func (r *certificateResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"not_before": schema.StringAttribute{Computed: true, MarkdownDescription: "Start of validity (RFC 3339), or null."},
 			"not_after":  schema.StringAttribute{Computed: true, MarkdownDescription: "End of validity (RFC 3339), or null."},
 			"last_error": schema.StringAttribute{Computed: true, MarkdownDescription: "Last issuance or renewal error, or null."},
+			"last_renewed_at": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Time of the last renewal (RFC 3339), or null.",
+			},
+			"secret_ref": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "`<namespace>/<name>` of the Kubernetes secret for source `kubernetes_secret`, or null.",
+			},
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
 			"updated_at": updatedAtAttribute(),
@@ -249,6 +257,8 @@ func (m *certificateModel) fill(ctx context.Context, c *adminapi.Certificate, di
 	m.NotBefore = timeValue(c.NotBefore)
 	m.NotAfter = timeValue(c.NotAfter)
 	m.LastError = optionalString(c.LastError)
+	m.LastRenewedAt = timeValue(c.LastRenewedAt)
+	m.SecretRef = optionalString(c.SecretRef)
 	m.ETag = stringValue(c.Etag)
 	m.CreatedAt = timeValue(c.CreatedAt)
 	m.UpdatedAt = timeValue(c.UpdatedAt)

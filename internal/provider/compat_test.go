@@ -7,11 +7,9 @@ import (
 	"context"
 	"reflect"
 	"sort"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
-	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -242,47 +240,85 @@ data "zeroray_identity_providers" "all" {}
 	})
 }
 
+// configurableWithValidators returns the paths of the optional or required
+// attributes of a data source schema (any nesting, through reflection) that
+// carry validators of any kind.
+func configurableWithValidators(prefix string, attrs reflect.Value) []string {
+	var out []string
+	for _, k := range attrs.MapKeys() {
+		v := attrs.MapIndex(k).Elem()
+		if v.Kind() == reflect.Pointer {
+			v = v.Elem()
+		}
+		name := prefix + k.String()
+		flag := func(f string) bool {
+			fv := v.FieldByName(f)
+			return fv.IsValid() && fv.Bool()
+		}
+		if flag("Optional") || flag("Required") {
+			if fv := v.FieldByName("Validators"); fv.IsValid() && fv.Len() > 0 {
+				out = append(out, name)
+			}
+		}
+		if fv := v.FieldByName("Attributes"); fv.IsValid() && fv.Kind() == reflect.Map {
+			out = append(out, configurableWithValidators(name+".", fv)...)
+		}
+		if fv := v.FieldByName("NestedObject"); fv.IsValid() {
+			if a := fv.FieldByName("Attributes"); a.IsValid() && a.Kind() == reflect.Map {
+				out = append(out, configurableWithValidators(name+".", a)...)
+			}
+		}
+	}
+	return out
+}
+
 // TestDataSourceFiltersAcceptUnknownValues: request enums grow within Admin
-// API v1 too, so data source filters carry no validator that rejects values
-// this provider does not know; their descriptions list the known values
-// instead. Configurable resource attributes keep their validators (README,
-// "Supported ZeroRay versions"; ADR-0083 decision 2, proposed; FR-ADM-06).
+// API v1 too, so data source filters and lookup attributes carry no
+// validators at all: a value this provider does not know is passed to
+// ZeroRay unchanged, and ZeroRay decides. Their descriptions list the known
+// values instead. Configurable resource attributes keep their validators
+// (README, "Supported ZeroRay versions"; ADR-0083 decision 2, proposed;
+// FR-ADM-06). The fake API filters by every query parameter, so the
+// non-matching objects below prove that the unknown value reaches the API.
 func TestDataSourceFiltersAcceptUnknownValues(t *testing.T) {
 	ctx := context.Background()
+	var bad []string
 	for _, f := range New("test")().DataSources(ctx) {
 		d := f()
 		var md datasource.MetadataResponse
 		d.Metadata(ctx, datasource.MetadataRequest{ProviderTypeName: "zeroray"}, &md)
 		var s datasource.SchemaResponse
 		d.Schema(ctx, datasource.SchemaRequest{}, &s)
-		for name, a := range s.Schema.Attributes {
-			if !a.IsOptional() && !a.IsRequired() {
-				continue
-			}
-			sv, ok := a.(dsschema.StringAttribute)
-			if !ok {
-				continue
-			}
-			for _, v := range sv.Validators {
-				if strings.Contains(v.Description(ctx), "must be one of") {
-					t.Errorf("data source %s filter %s rejects values it does not know: %s", md.TypeName, name, v.Description(ctx))
-				}
-			}
-		}
+		bad = append(bad, configurableWithValidators("data."+md.TypeName+".", reflect.ValueOf(s.Schema.Attributes))...)
+	}
+	sort.Strings(bad)
+	for _, b := range bad {
+		t.Errorf("data source filter %s has validators; filters must pass unknown values to ZeroRay (ADR-0083)", b)
 	}
 
 	f := newFakeAPI(t)
 	now := "2026-12-01T00:00:00Z"
-	f.seed("applications", map[string]any{
-		"name": "Database", "slug": "db", "protocol": "postgres", "ray_group_id": "0193a5e0-0000-7000-8000-000000000001",
-		"enabled": true, "policy_id": nil, "target": map[string]any{"host": "db.internal", "port": float64(5432)},
-		"created_at": now, "updated_at": now,
-	})
-	f.seed("policies", map[string]any{
-		"name": "template", "kind": "template", "enabled": true, "version": float64(1),
-		"document":   map[string]any{"schema": "zeroray.policy/v1", "root": map[string]any{"type": "allow"}},
-		"created_at": now, "updated_at": now,
-	})
+	rg := "0193a5e0-0000-7000-8000-000000000001"
+	for _, a := range []struct{ slug, protocol string }{{"db", "postgres"}, {"web", "https"}} {
+		f.seed("applications", map[string]any{
+			"name": a.slug, "slug": a.slug, "protocol": a.protocol, "ray_group_id": rg,
+			"enabled": true, "policy_id": nil, "target": map[string]any{"host": a.slug + ".internal", "port": float64(5432)},
+			"created_at": now, "updated_at": now,
+		})
+	}
+	for _, kind := range []string{"template", "policy"} {
+		f.seed("policies", map[string]any{
+			"name": kind, "kind": kind, "enabled": true, "version": float64(1),
+			"document":   map[string]any{"schema": "zeroray.policy/v1", "root": map[string]any{"type": "allow"}},
+			"created_at": now, "updated_at": now,
+		})
+	}
+	for _, state := range []string{"hibernating", "online"} {
+		f.seed("rays", map[string]any{
+			"ray_group_id": rg, "name": "ray-" + state, "hostname": "ray-" + state, "version": "1.1.0", "state": state,
+			"last_seen_at": nil, "enrolled_at": now, "open_streams": float64(0), "created_at": now, "updated_at": now,
+		})
+	}
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProviderFactories,
 		Steps: []resource.TestStep{{
@@ -301,7 +337,9 @@ data "zeroray_rays" "hibernating" {
 				resource.TestCheckResourceAttr("data.zeroray_applications.pg", "applications.#", "1"),
 				resource.TestCheckResourceAttr("data.zeroray_applications.pg", "applications.0.slug", "db"),
 				resource.TestCheckResourceAttr("data.zeroray_policies.templates", "policies.#", "1"),
-				resource.TestCheckResourceAttr("data.zeroray_rays.hibernating", "rays.#", "0"),
+				resource.TestCheckResourceAttr("data.zeroray_policies.templates", "policies.0.name", "template"),
+				resource.TestCheckResourceAttr("data.zeroray_rays.hibernating", "rays.#", "1"),
+				resource.TestCheckResourceAttr("data.zeroray_rays.hibernating", "rays.0.name", "ray-hibernating"),
 			),
 		}},
 	})

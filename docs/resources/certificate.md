@@ -71,8 +71,10 @@ variable "intranet_private_key" {
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `id` (String) ID of the certificate (UUIDv7), assigned by ZeroRay. Use it to import the resource.
 - `last_error` (String) Last issuance or renewal error, or null.
+- `last_renewed_at` (String) Time of the last renewal (RFC 3339), or null.
 - `not_after` (String) End of validity (RFC 3339), or null.
 - `not_before` (String) Start of validity (RFC 3339), or null.
+- `secret_ref` (String) `<namespace>/<name>` of the Kubernetes secret for source `kubernetes_secret`, or null.
 - `status` (String) `pending`, `valid`, `expiring`, `expired` or `failed`.
 - `updated_at` (String) Time of the last change (RFC 3339).
 
