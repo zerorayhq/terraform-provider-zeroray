@@ -92,6 +92,10 @@ data_sources:
   zeroray_certificates: {operations: [listCertificates]}
   zeroray_settings: {operations: [getSettings]}
   zeroray_current_user: {operations: [getCurrentPrincipal]}
+  # Runtime records and token metadata, read only; never a token secret.
+  zeroray_temporary_grants: {operations: [listTemporaryGrants]}
+  zeroray_api_tokens: {operations: [listApiTokens]}
+  zeroray_enrollment_tokens: {operations: [listEnrollmentTokens]}
 
 excluded:
   - reason: >-
@@ -119,17 +123,18 @@ excluded:
       zeroray_policy exposes the current version.
     operations: [listPolicyVersions, getPolicyVersion, evaluatePolicy]
   - reason: >-
-      Token metadata. Tokens are created and revoked by the ephemeral resources zeroray_api_token and
-      zeroray_enrollment_token; listing existing tokens is an audit task of the admin UI.
-    operations: [listApiTokens, getApiToken, listEnrollmentTokens, getEnrollmentToken]
+      Metadata of one token. Tokens are created and revoked by the ephemeral resources zeroray_api_token and
+      zeroray_enrollment_token; the data sources zeroray_api_tokens and zeroray_enrollment_tokens list the
+      metadata of all tokens.
+    operations: [getApiToken, getEnrollmentToken]
   - reason: >-
       Access requests are runtime records created by users; approving or rejecting one is a decision of an
       Access Approver at the time of the request, not configuration.
     operations: [listAccessRequests, getAccessRequest, approveAccessRequest, rejectAccessRequest]
   - reason: >-
       Temporary grants are runtime records created by approved access requests; revoking one is an
-      operational action. A data source listing them is an open item (zerorayhq/zeroray#160).
-    operations: [listTemporaryGrants, getTemporaryGrant, revokeTemporaryGrant]
+      operational action. The data source zeroray_temporary_grants lists them.
+    operations: [getTemporaryGrant, revokeTemporaryGrant]
   - reason: >-
       User sessions are runtime records; terminating one is an operational action.
     operations: [listSessions, getSession, terminateSession]

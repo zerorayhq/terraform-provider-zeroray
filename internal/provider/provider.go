@@ -255,6 +255,9 @@ func (p *zerorayProvider) DataSources(context.Context) []func() datasource.DataS
 		newAdminRoleMappingsDataSource,
 		newCertificatesDataSource,
 		newSettingsDataSource,
+		newTemporaryGrantsDataSource,
+		newAPITokensDataSource,
+		newEnrollmentTokensDataSource,
 	}
 }
 
