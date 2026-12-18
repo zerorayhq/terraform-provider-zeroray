@@ -2455,8 +2455,17 @@ type Application struct {
 		// TlsVerify Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry.
 		TlsVerify *bool `json:"tls_verify,omitempty"`
 	} `json:"http,omitempty"`
-	Id   *ResourceId `json:"id,omitempty"`
-	Name string      `json:"name"`
+	Id *ResourceId `json:"id,omitempty"`
+
+	// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+	// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+	// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+	// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+	// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+	// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+	// a managed resource, ADR-0085).
+	ManagedBy *ManagedBy `json:"managed_by,omitempty"`
+	Name      string     `json:"name"`
 
 	// PolicyId Assigned policy. Changed only through `PUT /applications/{id}/policy` by a Policy Administrator (section 5.9). Null means unreachable (FR-POL-01).
 	PolicyId *ResourceId         `json:"policy_id"`
@@ -2505,8 +2514,17 @@ type ApplicationCreate struct {
 		// TlsVerify Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry.
 		TlsVerify *bool `json:"tls_verify,omitempty"`
 	} `json:"http,omitempty"`
-	Name     string                    `json:"name"`
-	Protocol ApplicationCreateProtocol `json:"protocol"`
+
+	// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+	// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+	// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+	// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+	// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+	// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+	// a managed resource, ADR-0085).
+	ManagedBy *ManagedBy                `json:"managed_by,omitempty"`
+	Name      string                    `json:"name"`
+	Protocol  ApplicationCreateProtocol `json:"protocol"`
 
 	// RayGroupId Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
 	RayGroupId ResourceId `json:"ray_group_id"`
@@ -2663,8 +2681,11 @@ type ApplicationUpdate struct {
 		// TlsVerify Verify the upstream certificate for protocol https (FR-ACC-07). Disabling it writes an audit entry.
 		TlsVerify *bool `json:"tls_verify,omitempty"`
 	} `json:"http,omitempty"`
-	Name     *string                    `json:"name,omitempty"`
-	Protocol *ApplicationUpdateProtocol `json:"protocol,omitempty"`
+
+	// ManagedBy Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
+	ManagedBy nullable.Nullable[ManagedBy] `json:"managed_by,omitempty"`
+	Name      *string                      `json:"name,omitempty"`
+	Protocol  *ApplicationUpdateProtocol   `json:"protocol,omitempty"`
 
 	// RayGroupId Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
 	RayGroupId *ResourceId `json:"ray_group_id,omitempty"`
@@ -3412,6 +3433,21 @@ type IssueList struct {
 	NextCursor *string `json:"next_cursor"`
 }
 
+// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+// a managed resource, ADR-0085).
+type ManagedBy struct {
+	// Id The tool's own reference to the object that owns the resource, opaque to ZeroRay, for example `<instance>/<namespace>/<kind>/<name>` for a Kubernetes custom resource (ADR-0085). Shown to administrators and used by the tool to find the resources it created (filter `managed_by_id`).
+	Id *string `json:"id,omitempty"`
+
+	// Tool The managing tool. Values used by ZeroRay's own tools are `kubernetes-operator` (ADR-0085) and `opentofu` (ADR-0070); other tools choose their own lowercase name. Clients must accept values they do not know and show them as they are.
+	Tool string `json:"tool"`
+}
+
 // Policy Policy as returned by the API.
 type Policy struct {
 	CreatedAt   *time.Time `json:"created_at,omitempty"`
@@ -3428,7 +3464,16 @@ type Policy struct {
 	Id   *ResourceId `json:"id,omitempty"`
 
 	// Kind Immutable. Only `policy` can be assigned to applications; `sub_policy` is included through `ref` nodes.
-	Kind      PolicyKind `json:"kind"`
+	Kind PolicyKind `json:"kind"`
+
+	// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+	// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+	// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+	// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+	// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+	// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+	// a managed resource, ADR-0085).
+	ManagedBy *ManagedBy `json:"managed_by,omitempty"`
 	Name      string     `json:"name"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 	UpdatedBy *string    `json:"updated_by,omitempty"`
@@ -3464,7 +3509,16 @@ type PolicyCreate struct {
 
 	// Kind Immutable. Only `policy` can be assigned to applications; `sub_policy` is included through `ref` nodes.
 	Kind PolicyCreateKind `json:"kind"`
-	Name string           `json:"name"`
+
+	// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+	// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+	// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+	// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+	// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+	// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+	// a managed resource, ADR-0085).
+	ManagedBy *ManagedBy `json:"managed_by,omitempty"`
+	Name      string     `json:"name"`
 }
 
 // PolicyCreateKind Immutable. Only `policy` can be assigned to applications; `sub_policy` is included through `ref` nodes.
@@ -3497,8 +3551,11 @@ type PolicyUpdate struct {
 	Document *PolicyDocument `json:"document,omitempty"`
 
 	// Enabled A disabled policy denies (section 7.4).
-	Enabled *bool   `json:"enabled,omitempty"`
-	Name    *string `json:"name,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ManagedBy Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident. A change of the marker alone does not create a new policy version; only a changed `document` does.
+	ManagedBy nullable.Nullable[ManagedBy] `json:"managed_by,omitempty"`
+	Name      *string                      `json:"name,omitempty"`
 }
 
 // PolicyVersion Immutable policy version.
@@ -3616,18 +3673,36 @@ type RayGroup struct {
 	Description      *string    `json:"description,omitempty"`
 
 	// Etag Current entity tag; the same value as the `ETag` header. Send it in `If-Match` to change or delete the resource.
-	Etag        *string     `json:"etag,omitempty"`
-	Id          *ResourceId `json:"id,omitempty"`
-	Name        string      `json:"name"`
-	OnlineCount *int        `json:"online_count,omitempty"`
-	RayCount    *int        `json:"ray_count,omitempty"`
-	UpdatedAt   *time.Time  `json:"updated_at,omitempty"`
+	Etag *string     `json:"etag,omitempty"`
+	Id   *ResourceId `json:"id,omitempty"`
+
+	// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+	// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+	// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+	// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+	// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+	// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+	// a managed resource, ADR-0085).
+	ManagedBy   *ManagedBy `json:"managed_by,omitempty"`
+	Name        string     `json:"name"`
+	OnlineCount *int       `json:"online_count,omitempty"`
+	RayCount    *int       `json:"ray_count,omitempty"`
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
 }
 
 // RayGroupCreate Request body for creating a RayGroup.
 type RayGroupCreate struct {
 	Description *string `json:"description,omitempty"`
-	Name        string  `json:"name"`
+
+	// ManagedBy Marks a resource as owned by an external management tool, such as the Kubernetes operator (ADR-0085) or the
+	// OpenTofu provider (ADR-0070), so that people and other tools can see that changes made elsewhere will be
+	// overwritten by that tool, which corrects drift on its next run. One tool owns a resource. It is set on create
+	// or update by whoever may write the resource, audited like any other member, and absent on a resource that no
+	// tool claims. The Admin API does not restrict changes to a managed resource and treats the marker as data;
+	// clients decide how to present it (the admin UI warns and asks for confirmation before it changes or deletes
+	// a managed resource, ADR-0085).
+	ManagedBy *ManagedBy `json:"managed_by,omitempty"`
+	Name      string     `json:"name"`
 }
 
 // RayGroupList One page of RayGroup resources.
@@ -3642,7 +3717,10 @@ type RayGroupList struct {
 type RayGroupUpdate struct {
 	// Description Absent keeps the value; `null` clears it.
 	Description nullable.Nullable[string] `json:"description,omitempty"`
-	Name        *string                   `json:"name,omitempty"`
+
+	// ManagedBy Ownership marker (ADR-0085). Absent keeps it; an object replaces it as a whole, with no member-by-member merge, so a client sends the whole marker and an `id` it leaves out is cleared (another tool takes the resource over); `null` clears it, so the resource is no longer marked as managed by a tool. Go clients use `nullable.Nullable`, so leaving the field unset never sends `null` by accident.
+	ManagedBy nullable.Nullable[ManagedBy] `json:"managed_by,omitempty"`
+	Name      *string                      `json:"name,omitempty"`
 }
 
 // RayList One page of Ray resources.
@@ -4208,6 +4286,12 @@ type FilterIssueSeverity string
 // FilterIssueState defines model for FilterIssueState.
 type FilterIssueState string
 
+// FilterManagedById defines model for FilterManagedById.
+type FilterManagedById = string
+
+// FilterManagedByTool defines model for FilterManagedByTool.
+type FilterManagedByTool = string
+
 // FilterPolicy Identifier of a resource: a UUIDv7 (RFC 9562) in canonical lower-case form, assigned by the server when the resource is created and never changed. Every reference to a resource (policy documents, grants, URLs, audit events, the Edge API) uses this ID; names and slugs are for display only (ADR-0005). The same pattern is used by every ZeroRay contract.
 type FilterPolicy = ResourceId
 
@@ -4373,6 +4457,12 @@ type ListApplicationsParams struct {
 
 	// Q Case-insensitive substring match on name.
 	Q *FilterQuery `form:"q,omitempty" json:"q,omitempty"`
+
+	// ManagedByTool Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item.
+	ManagedByTool *FilterManagedByTool `form:"managed_by_tool,omitempty" json:"managed_by_tool,omitempty"`
+
+	// ManagedById Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item.
+	ManagedById *FilterManagedById `form:"managed_by_id,omitempty" json:"managed_by_id,omitempty"`
 }
 
 // ListApplicationsParamsProtocol defines parameters for ListApplications.
@@ -4570,6 +4660,12 @@ type ListPoliciesParams struct {
 
 	// Q Case-insensitive substring match on name.
 	Q *FilterQuery `form:"q,omitempty" json:"q,omitempty"`
+
+	// ManagedByTool Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item.
+	ManagedByTool *FilterManagedByTool `form:"managed_by_tool,omitempty" json:"managed_by_tool,omitempty"`
+
+	// ManagedById Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item.
+	ManagedById *FilterManagedById `form:"managed_by_id,omitempty" json:"managed_by_id,omitempty"`
 }
 
 // ListPoliciesParamsKind defines parameters for ListPolicies.
@@ -4603,6 +4699,12 @@ type ListRayGroupsParams struct {
 
 	// Limit Maximum number of items in the page.
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// ManagedByTool Only resources whose `managed_by.tool` equals this value (ADR-0085). Filters combine with AND. Clients must not rely on server-side filtering alone and check the marker of every returned item.
+	ManagedByTool *FilterManagedByTool `form:"managed_by_tool,omitempty" json:"managed_by_tool,omitempty"`
+
+	// ManagedById Only resources whose `managed_by.id` equals this value (ADR-0085). A tool that lost track of a resource it created, for example after a crash between the create and the bookkeeping of its ID, finds it with this filter instead of creating it again. It may be used without `managed_by_tool`; filters combine with AND, and a tool sends both because `id` values are opaque and only unique within one tool. Clients must not rely on server-side filtering alone and check the marker of every returned item.
+	ManagedById *FilterManagedById `form:"managed_by_id,omitempty" json:"managed_by_id,omitempty"`
 }
 
 // DeleteRayGroupParams defines parameters for DeleteRayGroup.
@@ -8738,6 +8840,30 @@ func NewListApplicationsRequest(server string, params *ListApplicationsParams) (
 
 		}
 
+		if params.ManagedByTool != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed_by_tool", *params.ManagedByTool, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ManagedById != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed_by_id", *params.ManagedById, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -10737,6 +10863,30 @@ func NewListPoliciesRequest(server string, params *ListPoliciesParams) (*http.Re
 
 		}
 
+		if params.ManagedByTool != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed_by_tool", *params.ManagedByTool, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ManagedById != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed_by_id", *params.ManagedById, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -11136,6 +11286,30 @@ func NewListRayGroupsRequest(server string, params *ListRayGroupsParams) (*http.
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ManagedByTool != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed_by_tool", *params.ManagedByTool, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ManagedById != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "managed_by_id", *params.ManagedById, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {

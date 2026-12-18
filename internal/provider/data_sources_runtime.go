@@ -48,6 +48,8 @@ type temporaryGrantListItem struct {
 	RevokedAt       types.String `tfsdk:"revoked_at"`
 	RevokedBy       types.Object `tfsdk:"revoked_by"`
 	RevokeReason    types.String `tfsdk:"revoke_reason"`
+	AllowedActions  types.List   `tfsdk:"allowed_actions"`
+	ETag            types.String `tfsdk:"etag"`
 }
 
 var (
@@ -122,6 +124,12 @@ func (d *temporaryGrantsDataSource) Schema(_ context.Context, _ datasource.Schem
 					"revoked_at":    computedString("Revocation time (RFC 3339), or null."),
 					"revoked_by":    decisionActorAttribute("Who revoked the grant, or null."),
 					"revoke_reason": computedString("Reason given for the revocation, or null."),
+					"allowed_actions": schema.ListAttribute{
+						Computed: true, ElementType: types.StringType,
+						MarkdownDescription: "Actions the API token may take on the grant now, for example `revoke`. " +
+							"Values a newer ZeroRay adds are passed through unchanged (ADR-0083).",
+					},
+					"etag": computedString("Entity tag of the grant; `If-Match` of the revoke action in the Admin API is optional."),
 				}},
 			},
 		},
@@ -169,6 +177,10 @@ func (d *temporaryGrantsDataSource) Read(ctx context.Context, req datasource.Rea
 			"email": stringValue(email),
 		})
 		resp.Diagnostics.Append(dd...)
+		actions := make([]string, 0, len(g.AllowedActions))
+		for _, a := range g.AllowedActions {
+			actions = append(actions, string(a))
+		}
 		m.TemporaryGrants = append(m.TemporaryGrants, temporaryGrantListItem{
 			ID: types.StringValue(g.Id.String()), AccessRequestID: types.StringValue(g.AccessRequestId.String()),
 			ApplicationID: types.StringValue(g.ApplicationId.String()), ApplicationName: types.StringValue(g.ApplicationName),
@@ -176,7 +188,8 @@ func (d *temporaryGrantsDataSource) Read(ctx context.Context, req datasource.Rea
 			NotBefore: timeValue(&g.NotBefore), NotAfter: timeValue(&g.NotAfter),
 			ApprovedBy: decisionActorValue(&g.ApprovedBy, &resp.Diagnostics),
 			RevokedAt:  timeValue(g.RevokedAt), RevokedBy: decisionActorValue(g.RevokedBy, &resp.Diagnostics),
-			RevokeReason: stringValue(g.RevokeReason),
+			RevokeReason:   stringValue(g.RevokeReason),
+			AllowedActions: stringList(ctx, actions, &resp.Diagnostics), ETag: stringValue(g.Etag),
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)

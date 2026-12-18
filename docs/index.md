@@ -3,14 +3,14 @@
 page_title: "ZeroRay Provider"
 description: |-
   Manages ZeroRay through its Admin API with an API token. Create the token in the admin UI or with POST /api/admin/v1/api-tokens; its role decides which resources the provider may change (System Administrator for most resources, Policy Administrator for policies, policy assignments and webhook endpoints). Use two provider configurations with alias when one configuration manages both.
-  Supported ZeroRay versions: provider 0.1.x supports ZeroRay releases that serve Admin API v1, info.version 1.0.0 or later (ZeroRay v0.1.0 and later). The compatibility promise holds from ZeroRay 1.0.0; before that, an approved breaking change is announced in the release notes (ADR-0083 of zerorayhq/zeroray, proposed).
+  Supported ZeroRay versions: provider 0.1.x supports ZeroRay releases that serve Admin API v1, info.version 1.0.0 or later (ZeroRay v0.1.0 and later). The compatibility promise holds from ZeroRay 1.0.0; before that, an approved breaking change is announced in the release notes (ADR-0083 of zerorayhq/zeroray, proposed). The ownership marker managed_by needs Admin API 1.1.0 or later; an older ZeroRay ignores it, and the provider then shows no marker.
 ---
 
 # ZeroRay Provider
 
 Manages ZeroRay through its Admin API with an API token. Create the token in the admin UI or with `POST /api/admin/v1/api-tokens`; its role decides which resources the provider may change (System Administrator for most resources, Policy Administrator for policies, policy assignments and webhook endpoints). Use two provider configurations with `alias` when one configuration manages both.
 
-Supported ZeroRay versions: provider 0.1.x supports ZeroRay releases that serve Admin API v1, `info.version` 1.0.0 or later (ZeroRay v0.1.0 and later). The compatibility promise holds from ZeroRay 1.0.0; before that, an approved breaking change is announced in the release notes (ADR-0083 of zerorayhq/zeroray, proposed).
+Supported ZeroRay versions: provider 0.1.x supports ZeroRay releases that serve Admin API v1, `info.version` 1.0.0 or later (ZeroRay v0.1.0 and later). The compatibility promise holds from ZeroRay 1.0.0; before that, an approved breaking change is announced in the release notes (ADR-0083 of zerorayhq/zeroray, proposed). The ownership marker `managed_by` needs Admin API 1.1.0 or later; an older ZeroRay ignores it, and the provider then shows no marker.
 
 ## Example Usage
 
@@ -26,18 +26,22 @@ terraform {
 
 # System Administrator token: applications, ray groups, identity providers,
 # settings. Endpoint and token can also come from ZERORAY_ENDPOINT and
-# ZERORAY_API_TOKEN.
+# ZERORAY_API_TOKEN. managed_by_id names this configuration in the
+# ownership marker (managed_by) of the applications, policies and ray
+# groups it creates.
 provider "zeroray" {
-  endpoint  = "https://admin.example.com"
-  api_token = var.zeroray_admin_token
+  endpoint      = "https://admin.example.com"
+  api_token     = var.zeroray_admin_token
+  managed_by_id = "infra/zeroray-prod"
 }
 
 # Policy Administrator token: policies and policy assignments (section 5.9
 # of the ZeroRay specification separates the two roles).
 provider "zeroray" {
-  alias     = "policy"
-  endpoint  = "https://admin.example.com"
-  api_token = var.zeroray_policy_token
+  alias         = "policy"
+  endpoint      = "https://admin.example.com"
+  api_token     = var.zeroray_policy_token
+  managed_by_id = "infra/zeroray-prod"
 }
 
 variable "zeroray_admin_token" {
@@ -62,4 +66,5 @@ variable "zeroray_policy_token" {
 - `ca_bundle_pem` (String) PEM certificates trusted for the Admin API's TLS certificate, in addition to the system roots. Conflicts with `ca_bundle_file`.
 - `endpoint` (String) Base URL of the control plane's Admin API, for example `https://admin.example.com`. It must use `https` unless `allow_insecure_http` is set. The path `/api/admin/v1` is appended unless the URL already ends with it. Defaults to the environment variable `ZERORAY_ENDPOINT`.
 - `insecure_skip_verify` (Boolean) Skip verification of the Admin API's TLS certificate. Only for tests; never use it against a production control plane. Defaults to the environment variable `ZERORAY_INSECURE_SKIP_VERIFY`.
+- `managed_by_id` (String) The `id` of the ownership marker (`managed_by`, ADR-0085 of zerorayhq/zeroray) that the provider writes as `{tool = "opentofu", id = <managed_by_id>}` on the applications, policies and ray groups it creates, for example the name of the workspace or repository, so that administrators can see where a resource is managed. At most 512 characters. The provider cannot see resource addresses, so the same value marks every resource of this provider configuration. Unset, the marker has no `id`. Changing it rewrites the `id` of the provider's own markers with the next change applied to each resource. Defaults to the environment variable `ZERORAY_MANAGED_BY_ID`.
 - `request_timeout_seconds` (Number) Timeout of a single Admin API request in seconds. Defaults to 60.

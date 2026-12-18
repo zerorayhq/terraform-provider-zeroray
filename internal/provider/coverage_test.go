@@ -41,6 +41,17 @@ type coverageEntry struct {
 	// /applications/{id}/policy (read through /applications).
 	Reads      string   `yaml:"reads"`
 	Operations []string `yaml:"operations"`
+	// Filters maps the query parameters of the entry's operations that the
+	// data source sets to the attribute that sets each one.
+	Filters map[string]string `yaml:"filters"`
+}
+
+// filterExclusion lists query parameters of an operation that no data
+// source sets, with the reason.
+type filterExclusion struct {
+	Reason     string   `yaml:"reason"`
+	Operation  string   `yaml:"operation"`
+	Parameters []string `yaml:"parameters"`
 }
 
 type coverageExclusion struct {
@@ -53,6 +64,7 @@ type coverageDoc struct {
 	EphemeralResources map[string]coverageEntry `yaml:"ephemeral_resources"`
 	DataSources        map[string]coverageEntry `yaml:"data_sources"`
 	Excluded           []coverageExclusion      `yaml:"excluded"`
+	ExcludedFilters    []filterExclusion        `yaml:"excluded_filters"`
 }
 
 // specOperation is one operation of admin.yaml.
@@ -61,6 +73,9 @@ type specOperation struct {
 	// ifMatch: the operation requires If-Match, so its path is a mutable
 	// resource in the sense of ADR-0070 decision 5.
 	ifMatch bool
+	// filters are the query parameters of the operation without the
+	// paging parameters cursor and limit.
+	filters []string
 }
 
 func (o specOperation) String() string { return strings.ToUpper(o.method) + " " + o.path }
@@ -79,12 +94,20 @@ func (p specParam) isIfMatch() bool {
 		(p.In == "header" && strings.EqualFold(p.Name, "If-Match") && p.Required)
 }
 
+// pagingParams are the query parameters of every list operation that are
+// not filters.
+var pagingParams = map[string]bool{"cursor": true, "limit": true}
+
 // parseSpecOperations returns the operations of an admin.yaml by
 // operationId. Parameters of the path item apply to each of its
-// operations, as OpenAPI defines.
+// operations, as OpenAPI defines; references to components/parameters are
+// resolved.
 func parseSpecOperations(raw []byte) (map[string]specOperation, []string) {
 	var doc struct {
-		Paths map[string]map[string]yaml.Node `yaml:"paths"`
+		Paths      map[string]map[string]yaml.Node `yaml:"paths"`
+		Components struct {
+			Parameters map[string]specParam `yaml:"parameters"`
+		} `yaml:"components"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, []string{err.Error()}
@@ -118,6 +141,17 @@ func parseSpecOperations(raw []byte) (map[string]specOperation, []string) {
 			for _, prm := range append(slices.Clone(pathParams), op.Parameters...) {
 				if prm.isIfMatch() {
 					so.ifMatch = true
+				}
+				if name, ok := strings.CutPrefix(prm.Ref, "#/components/parameters/"); ok {
+					resolved, found := doc.Components.Parameters[name]
+					if !found {
+						problems = append(problems, fmt.Sprintf("%s %s: unknown parameter %s", strings.ToUpper(method), p, prm.Ref))
+						continue
+					}
+					prm = resolved
+				}
+				if prm.In == "query" && !pagingParams[prm.Name] {
+					so.filters = append(so.filters, prm.Name)
 				}
 			}
 			if prev, dup := ops[op.OperationID]; dup {
@@ -224,6 +258,9 @@ type providerTypes struct {
 	resources, ephemerals, dataSources map[string]bool
 	// called holds the selector names in the provider's code (calledMethods).
 	called map[string]bool
+	// dsArgs holds the configurable (optional or required) attributes of
+	// each data source.
+	dsArgs map[string]map[string]bool
 }
 
 // coverageProblems checks a coverage document against the operations of an
@@ -357,8 +394,110 @@ func coverageProblems(ops map[string]specOperation, cov coverageDoc, pt provider
 			addf("%s (%s) is a mutable resource excluded from the provider without a data source that reads %s", id, op, coll)
 		}
 	}
+	problems = append(problems, filterProblems(ops, cov, pt, covered)...)
 	sort.Strings(problems)
 	return problems
+}
+
+// filterProblems checks the filters of list operations: every query
+// parameter (other than cursor and limit) of a covered operation is set by
+// a data source that lists the operation, through a configurable attribute
+// of that data source, or is excluded with a reason. A filter that a new
+// Admin API version adds, such as managed_by_tool and managed_by_id of
+// Admin API 1.1.0 (ADR-0085), is noticed like a new operation.
+func filterProblems(ops map[string]specOperation, cov coverageDoc, pt providerTypes, covered map[string][]string) []string {
+	var problems []string
+	addf := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+	mapped := map[string]map[string]bool{} // operationId -> filters set by a data source
+	for name, e := range cov.DataSources {
+		for param, attr := range e.Filters {
+			found := false
+			for _, id := range e.Operations {
+				if slices.Contains(ops[id].filters, param) {
+					found = true
+					if mapped[id] == nil {
+						mapped[id] = map[string]bool{}
+					}
+					mapped[id][param] = true
+				}
+			}
+			if !found {
+				addf("data source %s maps the filter %s, which none of its operations has", name, param)
+			}
+			if pt.dsArgs != nil && !pt.dsArgs[name][attr] {
+				addf("data source %s maps the filter %s to %s, which is not one of its arguments", name, param, attr)
+			}
+		}
+	}
+	for kind, entries := range map[string]map[string]coverageEntry{"resource": cov.Resources, "ephemeral resource": cov.EphemeralResources} {
+		for name, e := range entries {
+			if len(e.Filters) > 0 {
+				addf("%s %s cannot map filters; only data sources do", kind, name)
+			}
+		}
+	}
+	excluded := map[string]map[string]bool{}
+	for i, ex := range cov.ExcludedFilters {
+		if strings.TrimSpace(ex.Reason) == "" {
+			addf("filter exclusion %d (%s) has no reason", i+1, ex.Operation)
+		}
+		op, ok := ops[ex.Operation]
+		if !ok {
+			addf("filter exclusion %d names operation %s, which admin.yaml does not have", i+1, ex.Operation)
+			continue
+		}
+		if len(ex.Parameters) == 0 {
+			addf("filter exclusion %d (%s) lists no parameters", i+1, ex.Operation)
+		}
+		if excluded[ex.Operation] == nil {
+			excluded[ex.Operation] = map[string]bool{}
+		}
+		for _, p := range ex.Parameters {
+			switch {
+			case !slices.Contains(op.filters, p):
+				addf("excluded filter %s of %s is not in admin.yaml any more; remove it", p, ex.Operation)
+			case mapped[ex.Operation][p]:
+				addf("filter %s of %s is excluded and mapped by a data source", p, ex.Operation)
+			}
+			excluded[ex.Operation][p] = true
+		}
+	}
+	var missing []string
+	for id := range covered {
+		for _, p := range ops[id].filters {
+			if !mapped[id][p] && !excluded[id][p] {
+				missing = append(missing, fmt.Sprintf("%s of %s", p, id))
+			}
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		addf("covered operations have filters that no data source maps and that are not excluded with a reason; map "+
+			"each to a data source argument (filters) or add it to excluded_filters:\n  %s", strings.Join(missing, "\n  "))
+	}
+	return problems
+}
+
+// dataSourceArguments returns the configurable attributes of every
+// registered data source.
+func dataSourceArguments() map[string]map[string]bool {
+	ctx := context.Background()
+	out := map[string]map[string]bool{}
+	for _, f := range New("test")().DataSources(ctx) {
+		d := f()
+		var md datasource.MetadataResponse
+		d.Metadata(ctx, datasource.MetadataRequest{ProviderTypeName: "zeroray"}, &md)
+		var sr datasource.SchemaResponse
+		d.Schema(ctx, datasource.SchemaRequest{}, &sr)
+		args := map[string]bool{}
+		for name, a := range sr.Schema.Attributes {
+			if a.IsOptional() || a.IsRequired() {
+				args[name] = true
+			}
+		}
+		out[md.TypeName] = args
+	}
+	return out
 }
 
 // TestAdminAPICoverage checks api/admin-api-coverage.yaml against
@@ -366,8 +505,9 @@ func coverageProblems(ops map[string]specOperation, cov coverageDoc, pt provider
 // an ephemeral resource or a data source, or excluded with a reason; every
 // mutable resource (an operation with a required If-Match) has a provider
 // resource or a reasoned exclusion, and a data source that reads it; every
-// covered operation, and no excluded one, is called by the provider
-// (FR-ADM-06, FR-ADM-07, ADR-0070 decisions 5 and 6, ADR-0083 decision 7,
+// covered operation, and no excluded one, is called by the provider; every
+// filter (query parameter) of a covered operation is mapped to a data source
+// argument or excluded with a reason (FR-ADM-06, FR-ADM-07, ADR-0070 decisions 5 and 6, ADR-0083 decision 7,
 // proposed).
 func TestAdminAPICoverage(t *testing.T) {
 	spec := vendoredSpec
@@ -399,7 +539,10 @@ func TestAdminAPICoverage(t *testing.T) {
 	}
 
 	resources, ephemerals, dataSources := registeredTypes()
-	pt := providerTypes{resources: resources, ephemerals: ephemerals, dataSources: dataSources, called: calledMethods(t)}
+	pt := providerTypes{
+		resources: resources, ephemerals: ephemerals, dataSources: dataSources, called: calledMethods(t),
+		dsArgs: dataSourceArguments(),
+	}
 	for _, p := range coverageProblems(ops, cov, pt) {
 		t.Errorf("%s against %s: %s", coverageFile, spec, p)
 	}
@@ -412,7 +555,13 @@ func TestCoverageRules(t *testing.T) {
 openapi: 3.1.0
 paths:
   /widgets:
-    get: {operationId: listWidgets}
+    get:
+      operationId: listWidgets
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/FilterOwner'
+        - {name: q, in: query}
+        - {name: color, in: query}
     post: {operationId: createWidget}
   /widgets/{id}:
     parameters:
@@ -426,6 +575,11 @@ paths:
         - {name: If-Match, in: header, required: true}
   /gadgets:
     get: {operationId: listGadgets}
+components:
+  parameters:
+    IfMatch: {name: If-Match, in: header, required: true}
+    Cursor: {name: cursor, in: query}
+    FilterOwner: {name: owner, in: query}
 `
 	ops, problems := parseSpecOperations([]byte(spec))
 	if len(problems) > 0 {
@@ -437,6 +591,9 @@ paths:
 	if !ops["assignWidgetOwner"].ifMatch || ops["createWidget"].ifMatch {
 		t.Errorf("If-Match of the operation: %+v", ops)
 	}
+	if got := ops["listWidgets"].filters; !slices.Equal(got, []string{"owner", "q", "color"}) {
+		t.Errorf("filters of listWidgets (references resolved, cursor left out) = %v", got)
+	}
 	types := providerTypes{
 		resources:   map[string]bool{"zeroray_widget": true, "zeroray_widget_owner": true},
 		ephemerals:  map[string]bool{},
@@ -444,6 +601,7 @@ paths:
 		called: map[string]bool{"ListWidgetsWithResponse": true, "CreateWidget": true, "GetWidgetWithResponse": true,
 			"UpdateWidgetWithApplicationMergePatchPlusJSONBodyWithResponse": true, "AssignWidgetOwnerWithResponse": true,
 			"ListGadgetsWithResponse": true},
+		dsArgs: map[string]map[string]bool{"zeroray_widgets": {"owner": true, "query": true}, "zeroray_gadgets": {}},
 	}
 	good := func() coverageDoc {
 		return coverageDoc{
@@ -452,9 +610,10 @@ paths:
 				"zeroray_widget_owner": {DataSource: "zeroray_widgets", Reads: "/widgets", Operations: []string{"assignWidgetOwner"}},
 			},
 			DataSources: map[string]coverageEntry{
-				"zeroray_widgets": {Operations: []string{"listWidgets"}},
+				"zeroray_widgets": {Operations: []string{"listWidgets"}, Filters: map[string]string{"owner": "owner", "q": "query"}},
 				"zeroray_gadgets": {Operations: []string{"listGadgets"}},
 			},
+			ExcludedFilters: []filterExclusion{{Reason: "filter in HCL", Operation: "listWidgets", Parameters: []string{"color"}}},
 		}
 	}
 	if p := coverageProblems(ops, good(), types); len(p) > 0 {
@@ -490,6 +649,21 @@ paths:
 			delete(pt.called, "ListGadgetsWithResponse")
 			c.Excluded = []coverageExclusion{{Operations: []string{"listGadgets"}}}
 		}, "exclusion 1 (listGadgets) has no reason"},
+		"filter neither mapped nor excluded": {func(c *coverageDoc, _ *providerTypes) {
+			c.DataSources["zeroray_widgets"] = coverageEntry{Operations: []string{"listWidgets"}, Filters: map[string]string{"q": "query"}}
+		}, "owner of listWidgets"},
+		"filter mapped to a computed attribute": {func(c *coverageDoc, _ *providerTypes) {
+			c.DataSources["zeroray_widgets"].Filters["owner"] = "owner_id"
+		}, "maps the filter owner to owner_id, which is not one of its arguments"},
+		"filter the operation does not have": {func(c *coverageDoc, _ *providerTypes) {
+			c.DataSources["zeroray_gadgets"] = coverageEntry{Operations: []string{"listGadgets"}, Filters: map[string]string{"owner": "owner"}}
+		}, "data source zeroray_gadgets maps the filter owner, which none of its operations has"},
+		"filter exclusion without reason": {func(c *coverageDoc, _ *providerTypes) {
+			c.ExcludedFilters[0].Reason = ""
+		}, "filter exclusion 1 (listWidgets) has no reason"},
+		"filter excluded and mapped": {func(c *coverageDoc, _ *providerTypes) {
+			c.ExcludedFilters[0].Parameters = []string{"color", "owner"}
+		}, "filter owner of listWidgets is excluded and mapped by a data source"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := good()

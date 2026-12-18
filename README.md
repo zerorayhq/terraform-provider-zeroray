@@ -35,13 +35,17 @@ provider "zeroray" {
 |---|---|---|---|---|
 | 0.1.x | v0.1.0 or later | v1 (`/api/admin/v1`), `info.version` 1.0.0 or later | 1.11 or later | 1.11 or later |
 
-The provider is generated from and tested against the Admin API description of the ZeroRay release recorded in
-`api/openapi/SOURCE`; the acceptance tests install exactly that release on k3d. CI runs the unit tests with OpenTofu
+The provider is generated from and tested against the Admin API description of the ZeroRay release or commit
+recorded in `api/openapi/SOURCE`; the acceptance tests install exactly that commit on k3d. CI runs the unit tests with OpenTofu
 1.13 and Terraform 1.11, the acceptance tests and examples with OpenTofu.
 
 Provider 0.1.x supports ZeroRay releases that serve Admin API v1, `info.version` 1.0.0 or later (ZeroRay v0.1.0 and
 later). The compatibility promise holds from ZeroRay 1.0.0; before that, an approved breaking change is announced in
 the release notes.
+
+The ownership marker `managed_by` (see "Behaviour") is part of Admin API 1.1.0. Against a ZeroRay that serves 1.0.x the
+provider works as before: the server ignores the marker, the provider shows none, and no plan is ever made only to
+write it, so there is no perpetual diff.
 
 **Compatibility policy** (ADR-0083 of zerorayhq/zeroray, proposed). Within Admin API v1 the API only grows: new
 endpoints, optional members and new values of enums, never removals or changed meanings. A provider release states
@@ -168,6 +172,18 @@ can be listed with the `zeroray_temporary_grants` data source.
   retries a write without `If-Match`. Assigning a policy changes the application's ETag; the application resource
   therefore re-reads the application before a write and accepts the new ETag only when every attribute it manages
   still matches the state.
+- **Ownership marker** (`managed_by`, Admin API 1.1.0, ADR-0085 decision 9 of zerorayhq/zeroray). One tool owns a
+  resource: the provider and the Kubernetes operator never write the same one. The provider marks the applications,
+  policies and ray groups it creates with `{tool = "opentofu", id = <managed_by_id>}` (provider argument
+  `managed_by_id`, for example the workspace name; without it the marker has no `id`), and the resources and data
+  sources show the marker as the computed attribute `managed_by`. When a resource carries another tool's marker, such
+  as `kubernetes-operator`, every plan, apply and import warns, and the provider never changes or removes that
+  marker; remove the resource from the configuration, or hand it over by clearing the marker or setting `tool` to
+  `opentofu` in the admin UI or the Admin API. An imported resource keeps an `opentofu` marker as it is; a resource
+  without a marker (imported, created before 1.1.0, or cleared by an administrator) gets the provider's marker with
+  the next change the provider applies to it, never in a plan of its own. A new `managed_by_id` is written the same
+  way. The list data sources `zeroray_applications`, `zeroray_policies` and `zeroray_ray_groups` filter with
+  `managed_by_tool` and `managed_by_id`, and check the marker of every item themselves.
 - **Write-only secrets.** Client secrets and target credentials (`*_wo`) are sent when the object is created and
   whenever the companion `*_wo_version` changes. They are never read back (the API does not return them) and never
   stored in plan or state.
@@ -230,7 +246,10 @@ make docs test
   one that the provider does not register;
 - a mutable resource (an operation with a required `If-Match`) is managed by a resource without a data source, or
   excluded without a data source that reads its collection;
-- an exclusion has no reason.
+- an exclusion has no reason;
+- a filter (query parameter other than `cursor` and `limit`) of a covered operation is neither mapped to an argument
+  of a data source (`filters`) nor listed in `excluded_filters` with a reason, as the filters `managed_by_tool` and
+  `managed_by_id` of Admin API 1.1.0 would have been.
 
 `ZERORAY_ADMIN_YAML=<file> go test -run TestAdminAPICoverage ./internal/provider/` checks another copy of `admin.yaml`.
 The workflow `.github/workflows/admin-api-coverage.yml` does this weekly, and on demand for any ref, with `admin.yaml`
@@ -280,6 +299,9 @@ Tracked in [zerorayhq/zeroray#265](https://github.com/zerorayhq/zeroray/issues/2
 
 - **Provider 1.0:** cut only after ZeroRay 1.0.0 freezes Admin API v1; the checklist is in
   [`docs/releasing.md`](docs/releasing.md#provider-10-readiness).
+- **Admin API pin:** `api/openapi/SOURCE` names zerorayhq/zeroray `main` at 760a870 (Admin API 1.1.0, the
+  `managed_by` marker) until a ZeroRay release serves 1.1.0; refresh to that release tag
+  (`scripts/refresh-admin-api.sh <tag>`) before the next provider release.
 - **Traceability:** attach the `go test -json` events of the acceptance run to releases for the ZeroRay traceability
   report.
 

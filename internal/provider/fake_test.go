@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +64,13 @@ type fakeAPI struct {
 	useOnCreate bool
 	// failDelete answers DELETE in a token collection with this failure.
 	failDelete map[string]tokenFailure
+	// noManagedBy imitates a server older than Admin API 1.1.0: it drops
+	// the ownership marker managed_by from create and update bodies and
+	// ignores the filters managed_by_tool and managed_by_id.
+	noManagedBy bool
+	// ignoreFilters makes list operations ignore every filter, as a server
+	// that does not know them would.
+	ignoreFilters bool
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -131,12 +139,12 @@ var writeOnlyFields = map[string][]string{
 // always has, and it rejects "" for these members: the provider clears
 // them with null (the control plane accepts "" for only some of them).
 var clearableFields = map[string][]string{
-	"applications": {"description", "http.ca_bundle_pem", "http.tls_server_name", "remote.credentials.username",
+	"applications": {"description", "managed_by", "http.ca_bundle_pem", "http.tls_server_name", "remote.credentials.username",
 		"remote.rdp.domain", "remote.recording.retention_days", "remote.ssh_host_key"},
 	"certificates":        {"acme.account_email", "acme.dns_provider"},
 	"identity-providers":  {"admin_client", "email_domains", "person_id_claim"},
-	"policies":            {"description"},
-	"ray-groups":          {"description"},
+	"policies":            {"description", "managed_by"},
+	"ray-groups":          {"description", "managed_by"},
 	"siem-destinations":   {"tls", "tls.ca_bundle_pem", "tls.server_name", "classes"},
 	"webhook-endpoints":   {"ca_bundle_pem", "inbound_client_identity", "inbound_client_ca_pem"},
 	"admin-role-mappings": {"group_display_name"},
@@ -262,7 +270,7 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 		i := start
 		for ; i < len(ids) && len(items) < f.pageSize; i++ {
 			o := f.objects[coll][ids[i]]
-			if !matchesQuery(o, r.URL.Query()) {
+			if !f.ignoreFilters && !matchesQuery(o, f.filters(r.URL.Query())) {
 				continue
 			}
 			items = append(items, f.view(coll, o))
@@ -299,7 +307,7 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 			problem(w, http.StatusMethodNotAllowed, "method-not-allowed", "Method not allowed", coll)
 			return
 		}
-		if !f.validate(w, coll, nil, body) {
+		if !f.takeMarker(w, coll, body) || !f.validate(w, coll, nil, body) {
 			return
 		}
 		id := uuid.Must(uuid.NewV7()).String()
@@ -324,12 +332,73 @@ func (f *fakeAPI) serveCollection(w http.ResponseWriter, r *http.Request, coll s
 	}
 }
 
+// managedByCollections are the collections whose objects carry the
+// ownership marker (Admin API 1.1.0).
+var managedByCollections = map[string]bool{"applications": true, "policies": true, "ray-groups": true}
+
+var markerTool = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// takeMarker validates the managed_by member of a create or update body
+// like admin.yaml (ManagedBy), or drops it when the fake imitates a server
+// older than Admin API 1.1.0.
+func (f *fakeAPI) takeMarker(w http.ResponseWriter, coll string, body map[string]any) bool {
+	v, ok := body["managed_by"]
+	if !ok {
+		return true
+	}
+	if f.noManagedBy {
+		delete(body, "managed_by")
+		return true
+	}
+	fail := func(detail string) bool {
+		problem(w, http.StatusUnprocessableEntity, "validation-failed", "Validation failed", "pointer /managed_by: "+detail)
+		return false
+	}
+	if !managedByCollections[coll] {
+		return fail("unknown member")
+	}
+	if v == nil {
+		return true
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return fail("must be an object")
+	}
+	for k := range m {
+		if k != "tool" && k != "id" {
+			return fail("unknown member " + k)
+		}
+	}
+	if tool, _ := m["tool"].(string); !markerTool.MatchString(tool) {
+		return fail("tool is required and must match " + markerTool.String())
+	}
+	if id, ok := m["id"]; ok {
+		if s, _ := id.(string); s == "" || len([]rune(s)) > 512 {
+			return fail("id must have 1 to 512 characters")
+		}
+	}
+	return true
+}
+
+// filters returns the query parameters the fake filters by: a server
+// older than Admin API 1.1.0 does not know the managed_by filters.
+func (f *fakeAPI) filters(q url.Values) url.Values {
+	if !f.noManagedBy {
+		return q
+	}
+	q = maps.Clone(q)
+	delete(q, "managed_by_tool")
+	delete(q, "managed_by_id")
+	return q
+}
+
 // matchesQuery applies the filters of a list operation, like the control
 // plane: every query parameter other than cursor and limit must match the
-// member of the same name (user_id matches user.id), and q is a
-// case-insensitive substring of name, display_name or slug. Values are
-// compared as sent, so a filter value this fake does not know as an enum
-// value still filters (ADR-0083).
+// member of the same name (user_id matches user.id, managed_by_tool and
+// managed_by_id the members of managed_by), and q is a case-insensitive
+// substring of the name (FilterQuery in admin.yaml). Values are compared as
+// sent, so a filter value this fake does not know as an enum value still
+// filters (ADR-0083).
 func matchesQuery(o map[string]any, q url.Values) bool {
 	for k, vs := range q {
 		v := vs[0]
@@ -337,13 +406,13 @@ func matchesQuery(o map[string]any, q url.Values) bool {
 		case "cursor", "limit":
 			continue
 		case "q":
-			found := false
-			for _, m := range []string{"name", "display_name", "slug"} {
-				if s, ok := o[m].(string); ok && strings.Contains(strings.ToLower(s), strings.ToLower(v)) {
-					found = true
-				}
+			if s, ok := o["name"].(string); !ok || !strings.Contains(strings.ToLower(s), strings.ToLower(v)) {
+				return false
 			}
-			if !found {
+			continue
+		case "managed_by_tool", "managed_by_id":
+			m, _ := o["managed_by"].(map[string]any)
+			if m == nil || m[strings.TrimPrefix(k, "managed_by_")] != v {
 				return false
 			}
 			continue
@@ -383,15 +452,21 @@ func (f *fakeAPI) serveObject(w http.ResponseWriter, r *http.Request, coll, id s
 			problem(w, http.StatusUnprocessableEntity, "validation-failed", "Validation failed", "empty patch")
 			return
 		}
-		if !checkNulls(w, coll, body) || !f.validate(w, coll, o, body) {
+		sent := deepCopy(body)
+		if !checkNulls(w, coll, body) || !f.takeMarker(w, coll, body) || !f.validate(w, coll, o, body) {
 			return
 		}
-		f.patches[key] = append(f.patches[key], deepCopy(body))
+		f.patches[key] = append(f.patches[key], sent)
 		f.takeSecrets(coll, id, body)
 		if coll == "policies" {
 			if d, ok := body["document"]; ok && !jsonDeepEqual(d, o["document"]) {
 				o["version"] = o["version"].(float64) + 1
 			}
+		}
+		if _, ok := body["managed_by"].(map[string]any); ok {
+			// The marker is replaced as a whole, not merged member by
+			// member (ADR-0085 decision 8).
+			delete(o, "managed_by")
 		}
 		merge(o, body)
 		f.derive(coll, o, body)

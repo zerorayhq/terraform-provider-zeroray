@@ -3,5 +3,5 @@
 # The acceptance workflow installs ZeroRay from the same commit.
 # ref is the tag, branch or commit the script was given.
 repository=zerorayhq/zeroray
-ref=v0.1.0
-commit=7fa66cc66a20a40b6cab8be6d8db5bd16346b651
+ref=760a87041a934760deba24a092b73bd82569aa9e
+commit=760a87041a934760deba24a092b73bd82569aa9e

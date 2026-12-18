@@ -232,3 +232,54 @@ data "zeroray_certificate" "self" {
 		},
 	})
 }
+
+// TestSingleObjectDataSourceLookupPaging: a lookup by name follows
+// next_cursor through every page of the free-text filter (q, a substring of
+// the name) and then compares the name exactly; two objects with the same
+// name fail with "More than one" instead of picking one (FR-ADM-06). The
+// fake answers pages of two items.
+func TestSingleObjectDataSourceLookupPaging(t *testing.T) {
+	f := newFakeAPI(t)
+	now := "2026-12-01T00:00:00Z"
+	rg := "0193a5e0-0000-7000-8000-000000000001"
+	// All three match q = "Portal"; the exact name is on the second page.
+	for _, n := range []string{"Portal staging", "Portal test", "Portal"} {
+		slug := strings.ReplaceAll(strings.ToLower(n), " ", "-")
+		f.seed("applications", map[string]any{
+			"name": n, "slug": slug, "protocol": "https", "ray_group_id": rg, "enabled": true, "policy_id": nil,
+			"target": map[string]any{"host": slug + ".internal", "port": float64(443)}, "created_at": now, "updated_at": now,
+		})
+	}
+	// The control plane keeps names unique; seeding bypasses that, so the
+	// data source must notice a duplicate (and it is on the second page).
+	for _, n := range []string{"dup", "dup-other", "dup"} {
+		f.seed("policies", map[string]any{
+			"name": n, "kind": "policy", "enabled": true, "version": float64(1),
+			"document":   map[string]any{"schema": "zeroray.policy/v1", "root": map[string]any{"type": "allow"}},
+			"created_at": now, "updated_at": now,
+		})
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: fakeProviderConfig(f) + `
+data "zeroray_application" "portal" {
+  name = "Portal"
+}
+data "zeroray_policy" "other" {
+  name = "dup-other"
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.zeroray_application.portal", "slug", "portal"),
+					resource.TestCheckResourceAttr("data.zeroray_policy.other", "name", "dup-other"),
+				),
+			},
+			{
+				Config:      fakeProviderConfig(f) + `data "zeroray_policy" "dup" { name = "dup" }`,
+				ExpectError: regexp.MustCompile(`(?s)More than one policy.*2 objects`),
+			},
+		},
+	})
+}

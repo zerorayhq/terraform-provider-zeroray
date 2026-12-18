@@ -872,3 +872,122 @@ resource "zeroray_certificate" "upload" {
 		},
 	})
 }
+
+// accSetRayGroupMarker writes the ownership marker of a ray group through
+// the Admin API, as the Kubernetes operator or an administrator handing a
+// resource over would (nil clears it).
+func accSetRayGroupMarker(t *testing.T, id string, m *adminapi.ManagedBy) {
+	t.Helper()
+	ctx := context.Background()
+	c := accAdminClient(t)
+	gid, err := parseID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.api.GetRayGroupWithResponse(ctx, gid)
+	if err = check("read ray group", err, res, http.StatusOK); err != nil {
+		t.Fatal(err)
+	}
+	var body adminapi.RayGroupUpdate
+	if m == nil {
+		body.ManagedBy.SetNull()
+	} else {
+		body.ManagedBy.Set(*m)
+	}
+	up, err := c.api.UpdateRayGroupWithApplicationMergePatchPlusJSONBodyWithResponse(ctx, gid,
+		&adminapi.UpdateRayGroupParams{IfMatch: *res.JSON200.Etag}, body)
+	if err = check("update ray group", err, up, http.StatusOK); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAccManagedBy runs the ownership marker of Admin API 1.1.0 against
+// ZeroRay (ADR-0085 decision 9; FR-ADM-06, FR-ADM-07): the provider marks
+// the ray group and application it creates with tool opentofu and its
+// managed_by_id, the list filter finds them, a marker of another tool
+// survives an apply that changes the group, and the provider marks the group
+// again with the next change after the marker was cleared.
+func TestAccManagedBy(t *testing.T) {
+	suffix := accSuffix()
+	marker := "acc-" + suffix
+	var groupID string
+	cfg := func(desc string) string {
+		return fmt.Sprintf(`
+provider "zeroray" {
+  managed_by_id = %[1]q
+}
+
+resource "zeroray_ray_group" "g" {
+  name        = "acc-managed-%[2]s"
+  description = %[3]q
+}
+
+resource "zeroray_application" "a" {
+  name         = "acc managed %[2]s"
+  slug         = "acc-managed-%[2]s"
+  protocol     = "http"
+  ray_group_id = zeroray_ray_group.g.id
+  target = {
+    host = "target-web"
+    port = 8080
+  }
+}
+
+data "zeroray_ray_groups" "mine" {
+  managed_by_tool = "opentofu"
+  managed_by_id   = %[1]q
+  depends_on      = [zeroray_ray_group.g]
+}
+
+data "zeroray_application" "a" {
+  id = zeroray_application.a.id
+}
+`, marker, suffix, desc)
+	}
+	operator := &adminapi.ManagedBy{Tool: "kubernetes-operator", Id: ptr("acc/zeroray/RayGroup/" + suffix)}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { accPreCheck(t) },
+		ProtoV6ProviderFactories: testProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("one"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrWith("zeroray_ray_group.g", "id", func(v string) error { groupID = v; return nil }),
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "managed_by.tool", "opentofu"),
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "managed_by.id", marker),
+					resource.TestCheckResourceAttr("zeroray_application.a", "managed_by.tool", "opentofu"),
+					resource.TestCheckResourceAttr("zeroray_application.a", "managed_by.id", marker),
+					resource.TestCheckResourceAttr("data.zeroray_ray_groups.mine", "ray_groups.#", "1"),
+					resource.TestCheckResourceAttr("data.zeroray_ray_groups.mine", "ray_groups.0.name", "acc-managed-"+suffix),
+					resource.TestCheckResourceAttr("data.zeroray_application.a", "managed_by.id", marker),
+				),
+			},
+			{
+				// Another tool claims the group: the provider changes the
+				// description but keeps that tool's marker.
+				PreConfig:        func() { accSetRayGroupMarker(t, groupID, operator) },
+				Config:           cfg("two"),
+				ConfigPlanChecks: accExpectUpdate("zeroray_ray_group.g"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "description", "two"),
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "managed_by.tool", "kubernetes-operator"),
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "managed_by.id", *operator.Id),
+					resource.TestCheckResourceAttr("data.zeroray_ray_groups.mine", "ray_groups.#", "0"),
+				),
+			},
+			{ResourceName: "zeroray_ray_group.g", ImportState: true, ImportStateVerify: true},
+			{
+				// The marker is cleared (handed back): the next change marks the
+				// group as the provider's again.
+				PreConfig:        func() { accSetRayGroupMarker(t, groupID, nil) },
+				Config:           cfg("three"),
+				ConfigPlanChecks: accExpectUpdate("zeroray_ray_group.g"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "managed_by.tool", "opentofu"),
+					resource.TestCheckResourceAttr("zeroray_ray_group.g", "managed_by.id", marker),
+					resource.TestCheckResourceAttr("data.zeroray_ray_groups.mine", "ray_groups.#", "1"),
+				),
+			},
+		},
+	})
+}

@@ -27,6 +27,9 @@ import (
 // data sources.
 type client struct {
 	api *adminapi.ClientWithResponses
+	// managedByID is the provider argument managed_by_id: the id of the
+	// ownership marker the provider writes (managed_by.go), or "".
+	managedByID string
 }
 
 func newClient(base, token, userAgent string, hc *http.Client) (*client, error) {

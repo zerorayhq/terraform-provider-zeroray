@@ -24,7 +24,9 @@ data "zeroray_policies" "assignable" {
 ### Optional
 
 - `kind` (String) Only policies of this kind. Values known to this provider: `policy`, `sub_policy`. Other values are passed to ZeroRay unchanged (ADR-0083).
-- `query` (String) Free-text search in the name.
+- `managed_by_id` (String) Only policies whose `managed_by.id` is exactly this value. IDs are unique only within one tool, so set `managed_by_tool` too. Checked by the provider like `managed_by_tool`.
+- `managed_by_tool` (String) Only policies whose `managed_by.tool` is exactly this value, for example `opentofu` or `kubernetes-operator`. The provider checks the marker of every item itself, so the filter also holds against a ZeroRay older than Admin API 1.1.0, which ignores it (and then returns no marker).
+- `query` (String) Case-insensitive substring of the name.
 
 ### Read-Only
 
@@ -40,5 +42,14 @@ Read-Only:
 - `enabled` (Boolean) Whether the policy is enabled.
 - `id` (String) Policy ID.
 - `kind` (String) `policy` or `sub_policy`.
+- `managed_by` (Attributes) Ownership marker (`managed_by`, ADR-0085), or null when no tool claims the object or ZeroRay is older than Admin API 1.1.0. (see [below for nested schema](#nestedatt--policies--managed_by))
 - `name` (String) Name.
 - `version` (Number) Current version.
+
+<a id="nestedatt--policies--managed_by"></a>
+### Nested Schema for `policies.managed_by`
+
+Read-Only:
+
+- `id` (String) The tool's own reference to the object that owns the resource, or null.
+- `tool` (String) The managing tool, for example `opentofu` or `kubernetes-operator`.

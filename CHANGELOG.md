@@ -1,14 +1,29 @@
 # Changelog
 
-All notable changes to the ZeroRay provider. Entries collect under "Unreleased" until a release.
+All notable changes to the ZeroRay provider. Entries collect under "Unreleased" until a release. A release moves
+them under a heading with the version and the date of its tag in UTC, ISO 8601: `## 1.2.3 (YYYY-MM-DD)`.
 
 ## Unreleased
 
 Toward provider 1.0, which covers Admin API v1 as ZeroRay 1.0.0 freezes it (zerorayhq/zeroray#265). Supports the same
-ZeroRay versions as 0.1.x: Admin API v1, `info.version` 1.0.0 or later.
+ZeroRay versions as 0.1.x: Admin API v1, `info.version` 1.0.0 or later. The ownership marker `managed_by` needs
+`info.version` 1.1.0 or later; with an older ZeroRay the provider shows no marker and behaves as before.
 
 ### Added
 
+- **Ownership marker `managed_by`** (zerorayhq/zeroray#320, ADR-0085 decisions 8 and 9; FR-ADM-06): the provider
+  creates applications, policies and ray groups with `managed_by = {tool = "opentofu", id = <managed_by_id>}`. The
+  new provider argument `managed_by_id` (environment variable `ZERORAY_MANAGED_BY_ID`, 1 to 512 characters, for
+  example the workspace name) sets the `id`; without it the marker has no `id`. `zeroray_application`,
+  `zeroray_policy` and `zeroray_ray_group` and their single and list data sources show the marker as the computed
+  attribute `managed_by` (`tool`, `id`). A resource that carries another tool's marker, such as
+  `kubernetes-operator`, gets a warning in every plan, apply and import, and the provider never changes or removes
+  that marker. An imported resource keeps an `opentofu` marker; a resource without one gets the provider's marker,
+  sent whole, with the next change the provider applies to it, never in a plan of its own, so a ZeroRay older than
+  Admin API 1.1.0, which drops the member, causes no perpetual diff. The list data sources `zeroray_applications`,
+  `zeroray_policies` and `zeroray_ray_groups` gain the filters `managed_by_tool` and `managed_by_id` and check the
+  marker of every item themselves, so the filters hold against a server that ignores them.
+- `zeroray_temporary_grants`: `allowed_actions` and `etag` of each grant.
 - **Single-object data sources** (FR-ADM-06, ADR-0070 decision 5): `zeroray_application` and `zeroray_policy` read
   one object by `id` or exact `name` (the list operations filter by name); `zeroray_identity_provider`,
   `zeroray_ray_group`, `zeroray_webhook_endpoint`, `zeroray_siem_destination` and `zeroray_certificate` read one
@@ -28,6 +43,20 @@ ZeroRay versions as 0.1.x: Admin API v1, `info.version` 1.0.0 or later.
 
 ### Changed
 
+- `api/openapi/` is vendored from zerorayhq/zeroray `main` at `760a87041a934760deba24a092b73bd82569aa9e` (Admin API
+  1.1.0, `managed_by`), and the acceptance workflow installs that commit; it moves to the first ZeroRay release that
+  serves 1.1.0 before the next provider release.
+- `TestAdminAPICoverage` also accounts for the filters (query parameters) of every covered operation:
+  `api/admin-api-coverage.yaml` maps each one to a data source argument (`filters`) or excludes it with a reason
+  (`excluded_filters`), so a new filter such as `managed_by_tool` is noticed like a new operation.
+- `zeroray_applications.query` and `zeroray_policies.query` are documented as what the Admin API does, a
+  case-insensitive substring of the name; the fake Admin API of the unit tests matches `q` on the name only.
+- `zeroray_application.ssh_host_key`: the description says that an administrator sets or clears the pin in the
+  admin UI or with a PATCH of `remote.ssh_host_key`, and that the provider never writes it.
+- `docs/releasing.md`: the provider 1.0 readiness checklist runs the release candidate before the baseline freeze,
+  and states the date convention of `CHANGELOG.md` headings.
+- Tests for a lookup by name across several pages and for the "More than one" error of the single-object data
+  sources.
 - `api/admin-api-coverage.yaml` covers `listTemporaryGrants`, `listApiTokens` and `listEnrollmentTokens` and the
   single-object reads of the managed collections.
 - The guard of `TestDataSourceFiltersAcceptUnknownValues` rejects any validator on an optional or required data
