@@ -61,6 +61,9 @@ variable "edr_hmac_secret" {
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `hmac_secret_set` (Boolean) Whether ZeroRay holds an HMAC secret.
 - `id` (String) ID of the webhook endpoint (UUIDv7), assigned by ZeroRay. Use it to import the resource.
+- `last_error` (String) Last error of a call, or null (`health` in the Admin API).
+- `last_error_at` (String) Time of the last error (RFC 3339), or null (`health` in the Admin API).
+- `last_success_at` (String) Last successful call (RFC 3339), or null (`health` in the Admin API).
 - `updated_at` (String) Time of the last change (RFC 3339).
 
 ## Import

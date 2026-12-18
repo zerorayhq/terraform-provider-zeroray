@@ -629,7 +629,11 @@ resource "zeroray_siem_destination" "acc" {
 					resource.TestCheckResourceAttr("zeroray_siem_destination.acc", "classes.#", "2"),
 				),
 			},
-			{ResourceName: "zeroray_siem_destination.acc", ImportState: true, ImportStateVerify: true},
+			{
+				// The delivery state changes as ZeroRay writes audit events.
+				ResourceName: "zeroray_siem_destination.acc", ImportState: true, ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{"last_sent_at", "last_error", "lag_events"},
+			},
 			{
 				Config: cfg(fmt.Sprintf("  tls_ca_bundle_pem = %q\n  classes = [\"admin\"]", bundle)),
 				Check: resource.ComposeAggregateTestCheckFunc(

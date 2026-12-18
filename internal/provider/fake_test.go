@@ -660,6 +660,13 @@ func (f *fakeAPI) derive(coll string, o, body map[string]any) {
 		if f != nil {
 			delete(o, "hostname")
 		}
+		// A changed target or protocol clears the pinned SSH host key
+		// (ADR-0050 decision 9 of zerorayhq/zeroray).
+		_, target := body["target"]
+		_, proto := body["protocol"]
+		if rm, ok := o["remote"].(map[string]any); ok && (target || proto) {
+			delete(rm, "ssh_host_key")
+		}
 	case "identity-providers":
 		// The effective claim: a keycloak provider without one uses sub.
 		if o["type"] == "keycloak" {

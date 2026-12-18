@@ -54,6 +54,9 @@ type siemDestinationModel struct {
 	TLSServerName  types.String `tfsdk:"tls_server_name"`
 	TLSCABundlePEM types.String `tfsdk:"tls_ca_bundle_pem"`
 	Classes        types.Set    `tfsdk:"classes"`
+	LastSentAt     types.String `tfsdk:"last_sent_at"`
+	LastError      types.String `tfsdk:"last_error"`
+	LagEvents      types.Int64  `tfsdk:"lag_events"`
 	ETag           types.String `tfsdk:"etag"`
 	CreatedAt      types.String `tfsdk:"created_at"`
 	UpdatedAt      types.String `tfsdk:"updated_at"`
@@ -118,6 +121,15 @@ func (r *siemDestinationResource) Schema(_ context.Context, _ resource.SchemaReq
 					setvalidator.ValueStringsAre(stringvalidator.OneOf(siemClasses...)),
 				},
 				MarkdownDescription: "Event classes to export: `access`, `auth`, `admin`, `system`. Unset exports all.",
+			},
+			"last_sent_at": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Time of the last delivered event (RFC 3339), or null (`delivery` in the Admin API).",
+			},
+			"last_error": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Last delivery error, or null (`delivery` in the Admin API).",
+			},
+			"lag_events": schema.Int64Attribute{
+				Computed: true, MarkdownDescription: "Events not yet delivered, or null (`delivery` in the Admin API).",
 			},
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
@@ -209,6 +221,10 @@ func (m *siemDestinationModel) fill(ctx context.Context, d *adminapi.SiemDestina
 		v, dd := types.SetValueFrom(ctx, types.StringType, cl)
 		diags.Append(dd...)
 		m.Classes = v
+	}
+	m.LastSentAt, m.LastError, m.LagEvents = types.StringNull(), types.StringNull(), types.Int64Null()
+	if dl := d.Delivery; dl != nil {
+		m.LastSentAt, m.LastError, m.LagEvents = timeValue(dl.LastSentAt), stringValue(dl.LastError), intValue(dl.LagEvents)
 	}
 	m.ETag = stringValue(d.Etag)
 	m.CreatedAt = timeValue(d.CreatedAt)

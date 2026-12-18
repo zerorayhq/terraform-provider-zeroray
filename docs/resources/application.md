@@ -97,6 +97,7 @@ variable "jump_host_password" {
 - `hostname` (String) Public host name, derived from the slug.
 - `id` (String) ID of the application (UUIDv7), assigned by ZeroRay. Use it to import the resource.
 - `policy_id` (String) ID of the assigned policy, or null when none is assigned. Set it with `zeroray_application_policy` (Policy Administrator).
+- `ssh_host_key` (Attributes) SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and clears the pin when the target host or port or the protocol changes. Read-only. (see [below for nested schema](#nestedatt--ssh_host_key))
 - `updated_at` (String) Time of the last change (RFC 3339).
 
 <a id="nestedatt--target"></a>
@@ -164,6 +165,19 @@ Optional:
 
 - `mode` (String) `off` (default), `on`, or `required` (the session does not start, or ends, when recording fails).
 - `retention_days` (Number) Retention of this application's recordings in days; null uses the settings default. Removing it from a configured `recording` block clears it in place.
+
+
+
+<a id="nestedatt--ssh_host_key"></a>
+### Nested Schema for `ssh_host_key`
+
+Read-Only:
+
+- `algorithm` (String) Key algorithm, for example `ssh-ed25519`.
+- `fingerprint_sha256` (String) SHA-256 fingerprint (`SHA256:<base64>`).
+- `pinned_at` (String) Time the key was pinned (RFC 3339).
+- `public_key` (String) `<algorithm> <base64>` in OpenSSH known_hosts form.
+- `source` (String) `first_use` when pinned from a ray report, `admin` when set by an administrator.
 
 ## Import
 

@@ -43,6 +43,9 @@ type webhookEndpointModel struct {
 	InboundAuth           types.String `tfsdk:"inbound_auth"`
 	InboundClientIdentity types.String `tfsdk:"inbound_client_identity"`
 	InboundClientCAPEM    types.String `tfsdk:"inbound_client_ca_pem"`
+	LastSuccessAt         types.String `tfsdk:"last_success_at"`
+	LastError             types.String `tfsdk:"last_error"`
+	LastErrorAt           types.String `tfsdk:"last_error_at"`
 	ETag                  types.String `tfsdk:"etag"`
 	CreatedAt             types.String `tfsdk:"created_at"`
 	UpdatedAt             types.String `tfsdk:"updated_at"`
@@ -120,6 +123,15 @@ func (r *webhookEndpointResource) Schema(_ context.Context, _ resource.SchemaReq
 					"certificates; required for `mutual_tls`. Removing it clears it in place, which ZeroRay rejects " +
 					"while `inbound_auth` is `mutual_tls`.",
 			},
+			"last_success_at": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Last successful call (RFC 3339), or null (`health` in the Admin API).",
+			},
+			"last_error": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Last error of a call, or null (`health` in the Admin API).",
+			},
+			"last_error_at": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "Time of the last error (RFC 3339), or null (`health` in the Admin API).",
+			},
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
 			"updated_at": updatedAtAttribute(),
@@ -146,6 +158,10 @@ func (m *webhookEndpointModel) fill(e *adminapi.WebhookEndpoint) {
 	m.InboundAuth = types.StringValue(string(e.InboundAuth))
 	m.InboundClientIdentity = optionalString(e.InboundClientIdentity)
 	m.InboundClientCAPEM = optionalString(e.InboundClientCaPem)
+	m.LastSuccessAt, m.LastError, m.LastErrorAt = types.StringNull(), types.StringNull(), types.StringNull()
+	if h := e.Health; h != nil {
+		m.LastSuccessAt, m.LastError, m.LastErrorAt = timeValue(h.LastSuccessAt), stringValue(h.LastError), timeValue(h.LastErrorAt)
+	}
 	m.ETag = stringValue(e.Etag)
 	m.CreatedAt = timeValue(e.CreatedAt)
 	m.UpdatedAt = timeValue(e.UpdatedAt)

@@ -57,6 +57,7 @@ type applicationModel struct {
 	PrivateKeyWO       types.String `tfsdk:"credentials_private_key_pem_wo"`
 	PassphraseWO       types.String `tfsdk:"credentials_private_key_passphrase_wo"`
 	CredentialsVersion types.Int64  `tfsdk:"credentials_wo_version"`
+	SSHHostKey         types.Object `tfsdk:"ssh_host_key"`
 	ETag               types.String `tfsdk:"etag"`
 	CreatedAt          types.String `tfsdk:"created_at"`
 	UpdatedAt          types.String `tfsdk:"updated_at"`
@@ -113,9 +114,13 @@ var (
 	appCredentialsTypes = map[string]attr.Type{
 		"mode": types.StringType, "username": types.StringType, "password_set": types.BoolType, "private_key_set": types.BoolType,
 	}
-	appRDPTypes       = map[string]attr.Type{"security": types.StringType, "domain": types.StringType, "ignore_certificate": types.BoolType}
-	appRecordingTypes = map[string]attr.Type{"mode": types.StringType, "retention_days": types.Int64Type}
-	appRemoteTypes    = map[string]attr.Type{
+	appRDPTypes        = map[string]attr.Type{"security": types.StringType, "domain": types.StringType, "ignore_certificate": types.BoolType}
+	appRecordingTypes  = map[string]attr.Type{"mode": types.StringType, "retention_days": types.Int64Type}
+	appSSHHostKeyTypes = map[string]attr.Type{
+		"algorithm": types.StringType, "fingerprint_sha256": types.StringType, "public_key": types.StringType,
+		"source": types.StringType, "pinned_at": types.StringType,
+	}
+	appRemoteTypes = map[string]attr.Type{
 		"clipboard": types.BoolType, "file_transfer": types.BoolType,
 		"credentials": types.ObjectType{AttrTypes: appCredentialsTypes},
 		"rdp":         types.ObjectType{AttrTypes: appRDPTypes},
@@ -337,6 +342,21 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional:            true,
 				MarkdownDescription: "Change this number to send the `credentials_*_wo` values again.",
 			},
+			"ssh_host_key": schema.SingleNestedAttribute{
+				Computed: true,
+				MarkdownDescription: "SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null " +
+					"until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and " +
+					"clears the pin when the target host or port or the protocol changes. Read-only.",
+				Attributes: map[string]schema.Attribute{
+					"algorithm":          schema.StringAttribute{Computed: true, MarkdownDescription: "Key algorithm, for example `ssh-ed25519`."},
+					"fingerprint_sha256": schema.StringAttribute{Computed: true, MarkdownDescription: "SHA-256 fingerprint (`SHA256:<base64>`)."},
+					"public_key":         schema.StringAttribute{Computed: true, MarkdownDescription: "`<algorithm> <base64>` in OpenSSH known_hosts form."},
+					"source": schema.StringAttribute{
+						Computed: true, MarkdownDescription: "`first_use` when pinned from a ray report, `admin` when set by an administrator.",
+					},
+					"pinned_at": schema.StringAttribute{Computed: true, MarkdownDescription: "Time the key was pinned (RFC 3339)."},
+				},
+			},
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
 			"updated_at": updatedAtAttribute(),
@@ -470,6 +490,20 @@ func (m *applicationModel) fill(ctx context.Context, a *adminapi.Application, di
 		m.Remote = objectFrom(ctx, appRemoteTypes, rv, diags)
 	} else {
 		m.Remote = types.ObjectNull(appRemoteTypes)
+	}
+	m.SSHHostKey = types.ObjectNull(appSSHHostKeyTypes)
+	if a.Remote != nil && a.Remote.SshHostKey != nil {
+		k := a.Remote.SshHostKey
+		var src *string
+		if k.Source != nil {
+			src = ptr(string(*k.Source))
+		}
+		v, d := types.ObjectValue(appSSHHostKeyTypes, map[string]attr.Value{
+			"algorithm": stringValue(k.Algorithm), "fingerprint_sha256": stringValue(k.FingerprintSha256),
+			"public_key": stringValue(k.PublicKey), "source": stringValue(src), "pinned_at": timeValue(k.PinnedAt),
+		})
+		diags.Append(d...)
+		m.SSHHostKey = v
 	}
 	m.ETag = stringValue(a.Etag)
 	m.CreatedAt = timeValue(a.CreatedAt)
