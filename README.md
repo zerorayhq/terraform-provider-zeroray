@@ -4,8 +4,9 @@ Manages [ZeroRay](https://github.com/zerorayhq/zeroray), the self-hosted, client
 code. The provider talks to ZeroRay only through the public Admin API (`/api/admin/v1`, IF-1) with an API token
 (requirements FR-ADM-06 and FR-ADM-07, ADR-0070 of the ZeroRay repository).
 
-Status: ready for the first release, **v0.1.0** ([zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160)).
-Until it is published in the registries, build it from source (`make install`).
+Status: **v0.1.0** is released ([zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160)); work toward
+provider 1.0, which covers Admin API v1 as ZeroRay 1.0.0 freezes it, is tracked in
+[zerorayhq/zeroray#265](https://github.com/zerorayhq/zeroray/issues/265).
 
 ## Install
 
@@ -51,9 +52,9 @@ serves 1.M and says so in its changelog. The provider follows these rules:
 - **Values read back are never validated.** Response enum values the provider does not know are passed through to
   state and data sources; computed attributes carry no validators (`TestUnknownResponseEnumValues`,
   `TestComputedAttributesAreNotValidated`).
-- **Data source filters are not validated against known values.** Filter arguments such as
-  `zeroray_applications.protocol`, `zeroray_policies.kind` and `zeroray_rays.state` list the values known to this
-  provider in their descriptions but accept any value, so a filter can use a value that a newer ZeroRay added
+- **Data source filters are not validated.** Filter and lookup arguments such as `zeroray_applications.protocol`,
+  `zeroray_policies.kind`, `zeroray_rays.state` and `zeroray_temporary_grants.status` list the values known to this
+  provider in their descriptions but carry no validators, so a filter can use a value that a newer ZeroRay added
   (`TestDataSourceFiltersAcceptUnknownValues`).
 - **Configurable resource attributes are validated.** Arguments of resources and ephemeral resources reject values
   this provider does not know at plan time, so that a typo fails early; using a value a newer ZeroRay added needs a
@@ -121,11 +122,23 @@ only to provider configurations, write-only attributes (`*_wo`) or other ephemer
 (network error, expired or narrower provider token), the run shows a **warning**, not an error, with the token's ID;
 the token then stays valid until `ttl` ends, so revoke it in the admin UI.
 
-Data sources: `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`, `zeroray_current_user`,
-and from phase 2 `zeroray_identity_providers`, `zeroray_data_planes`, `zeroray_webhook_endpoints` (Policy
-Administrator), `zeroray_siem_destinations`, `zeroray_admin_role_mappings`, `zeroray_certificates` and
-`zeroray_settings`. Every collection the provider manages, or deliberately leaves unmanaged, has a data source, so a
-configuration can refer to objects it does not manage; `TestAdminAPICoverage` enforces this.
+Data sources:
+
+- **Lists:** `zeroray_applications`, `zeroray_policies`, `zeroray_ray_groups`, `zeroray_rays`,
+  `zeroray_identity_providers`, `zeroray_data_planes`, `zeroray_webhook_endpoints` (Policy Administrator),
+  `zeroray_siem_destinations`, `zeroray_admin_role_mappings`, `zeroray_certificates`, `zeroray_temporary_grants`,
+  and the token metadata `zeroray_api_tokens` and `zeroray_enrollment_tokens` (never a token secret).
+- **Single objects:** `zeroray_application` and `zeroray_policy` (by `id` or exact `name`),
+  `zeroray_identity_provider`, `zeroray_ray_group`, `zeroray_webhook_endpoint`, `zeroray_siem_destination` and
+  `zeroray_certificate` (by `id`; their list operations cannot filter by name). Their attributes are those of the
+  resource of the same name, read-only attributes included, without write-only secrets.
+- **Singletons:** `zeroray_settings` and `zeroray_current_user`.
+
+Every collection the provider manages, or deliberately leaves unmanaged, has a data source, so a configuration can
+refer to objects it does not manage; `TestAdminAPICoverage` enforces this. Resources and single-object data sources
+also expose the members ZeroRay maintains itself, for example the pinned SSH host key of an application
+(`ssh_host_key`), where a policy is used (`used_by`), the counts of a ray group, the health of a webhook endpoint and
+the delivery state of a SIEM destination.
 
 ### Not managed as resources
 
@@ -143,7 +156,8 @@ data planes have mutable resources in `admin.yaml` and are deliberately not mana
   revoke and delete of a revoked or expired replica. Read them with the `zeroray_data_planes` data source.
 
 Sessions, access requests, temporary grants, recordings, issues and audit events are runtime records with actions
-(terminate, approve, revoke, export), not configuration; the provider does not manage them either.
+(terminate, approve, revoke, export), not configuration; the provider does not manage them either. Temporary grants
+can be listed with the `zeroray_temporary_grants` data source.
 
 ### Behaviour
 
@@ -261,13 +275,11 @@ are checked against pinned SHA-256 sums.
 
 ## Open items
 
-Tracked in [zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160):
+Tracked in [zerorayhq/zeroray#265](https://github.com/zerorayhq/zeroray/issues/265) and
+[zerorayhq/zeroray#160](https://github.com/zerorayhq/zeroray/issues/160):
 
-- **Temporary grants** (`/temporary-grants`: list, read and revoke only): a data source could list them; revoking is an
-  action, not configuration.
-- **Single-object data sources** for every resource (by ID or name).
-- **Publishing:** the release key (`GPG_PRIVATE_KEY`, `PASSPHRASE` in the environment `release`), the `main` branch,
-  the tag and the registry submissions are maintainer steps ([`docs/releasing.md`](docs/releasing.md)).
+- **Provider 1.0:** cut only after ZeroRay 1.0.0 freezes Admin API v1; the checklist is in
+  [`docs/releasing.md`](docs/releasing.md#provider-10-readiness).
 - **Traceability:** attach the `go test -json` events of the acceptance run to releases for the ZeroRay traceability
   report.
 
