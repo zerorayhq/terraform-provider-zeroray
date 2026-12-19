@@ -22,7 +22,13 @@
 #     reads its collection, or a resource that manages one names no
 #     registered data source that reads its collection (or, for a
 #     sub-resource without a list operation, the collection in `reads`),
-#   - an exclusion has no reason.
+#   - an exclusion has no reason,
+#   - a filter (a query parameter other than cursor and limit) of a covered
+#     operation is neither mapped to an argument of a data source that lists
+#     the operation (`filters`, query parameter: attribute) nor listed in
+#     `excluded_filters` with a reason, or a mapping names a parameter the
+#     operation does not have or an attribute that is not an argument of
+#     the data source.
 #
 # The check reads the vendored admin.yaml by default; ZERORAY_ADMIN_YAML
 # points it at another copy, for example the main branch of
@@ -80,31 +86,61 @@ ephemeral_resources:
     operations: [createEnrollmentToken, deleteEnrollmentToken]
 
 data_sources:
-  zeroray_applications: {operations: [listApplications]}
-  zeroray_policies: {operations: [listPolicies]}
-  zeroray_ray_groups: {operations: [listRayGroups]}
-  zeroray_rays: {operations: [listRays]}
+  # managed_by_tool and managed_by_id (Admin API 1.1.0, ADR-0085): the data
+  # sources also check the marker of every item themselves, so the filters
+  # hold against a server that ignores them.
+  zeroray_applications:
+    operations: [listApplications]
+    filters:
+      protocol: protocol
+      ray_group_id: ray_group_id
+      policy_id: policy_id
+      q: query
+      managed_by_tool: managed_by_tool
+      managed_by_id: managed_by_id
+  zeroray_policies:
+    operations: [listPolicies]
+    filters: {kind: kind, q: query, managed_by_tool: managed_by_tool, managed_by_id: managed_by_id}
+  zeroray_ray_groups:
+    operations: [listRayGroups]
+    filters: {managed_by_tool: managed_by_tool, managed_by_id: managed_by_id}
+  zeroray_rays:
+    operations: [listRays]
+    filters: {ray_group_id: ray_group_id, state: state}
   zeroray_data_planes: {operations: [listDataPlanes]}
   zeroray_identity_providers: {operations: [listIdentityProviders]}
   zeroray_webhook_endpoints: {operations: [listWebhookEndpoints]}
   zeroray_siem_destinations: {operations: [listSiemDestinations]}
-  zeroray_admin_role_mappings: {operations: [listAdminRoleMappings]}
+  zeroray_admin_role_mappings:
+    operations: [listAdminRoleMappings]
+    filters: {idp_id: idp_id}
   zeroray_certificates: {operations: [listCertificates]}
   zeroray_settings: {operations: [getSettings]}
   zeroray_current_user: {operations: [getCurrentPrincipal]}
   # Single-object data sources: by ID, and by name where the list operation
-  # filters (q); the attributes are those of the resource.
-  zeroray_application: {operations: [getApplication, listApplications]}
-  zeroray_policy: {operations: [getPolicy, listPolicies]}
+  # filters (q, a substring of the name; the data source then compares the
+  # name exactly); the attributes are those of the resource.
+  zeroray_application:
+    operations: [getApplication, listApplications]
+    filters: {q: name}
+  zeroray_policy:
+    operations: [getPolicy, listPolicies]
+    filters: {q: name}
   zeroray_identity_provider: {operations: [getIdentityProvider]}
   zeroray_ray_group: {operations: [getRayGroup]}
   zeroray_webhook_endpoint: {operations: [getWebhookEndpoint]}
   zeroray_siem_destination: {operations: [getSiemDestination]}
   zeroray_certificate: {operations: [getCertificate]}
   # Runtime records and token metadata, read only; never a token secret.
-  zeroray_temporary_grants: {operations: [listTemporaryGrants]}
-  zeroray_api_tokens: {operations: [listApiTokens]}
-  zeroray_enrollment_tokens: {operations: [listEnrollmentTokens]}
+  zeroray_temporary_grants:
+    operations: [listTemporaryGrants]
+    filters: {status: status, user_id: user_id, application_id: application_id}
+  zeroray_api_tokens:
+    operations: [listApiTokens]
+    filters: {role: role}
+  zeroray_enrollment_tokens:
+    operations: [listEnrollmentTokens]
+    filters: {ray_group_id: ray_group_id, kind: kind, state: state}
 
 excluded:
   - reason: >-
@@ -163,3 +199,16 @@ excluded:
       Interactive admin login and logout with a session cookie. The provider authenticates only with an API
       token (ADR-0070 decision 2).
     operations: [getAdminLoginOptions, startAdminLogin, completeAdminLogin, breakGlassLogin, adminLogout]
+
+# Filters of covered operations that no data source sets.
+excluded_filters:
+  - reason: >-
+      The list is short (one entry per group and role); select by role in the configuration, for example
+      with a for expression over admin_role_mappings.
+    operation: listAdminRoleMappings
+    parameters: [role]
+  - reason: >-
+      The list of certificates is short; select by source or status in the configuration, for example with
+      a for expression over certificates.
+    operation: listCertificates
+    parameters: [source, status]

@@ -58,6 +58,7 @@ type applicationModel struct {
 	PassphraseWO       types.String `tfsdk:"credentials_private_key_passphrase_wo"`
 	CredentialsVersion types.Int64  `tfsdk:"credentials_wo_version"`
 	SSHHostKey         types.Object `tfsdk:"ssh_host_key"`
+	ManagedBy          types.Object `tfsdk:"managed_by"`
 	ETag               types.String `tfsdk:"etag"`
 	CreatedAt          types.String `tfsdk:"created_at"`
 	UpdatedAt          types.String `tfsdk:"updated_at"`
@@ -346,7 +347,9 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Computed: true,
 				MarkdownDescription: "SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null " +
 					"until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and " +
-					"clears the pin when the target host or port or the protocol changes. Read-only.",
+					"clears the pin when the target host or port or the protocol changes. Read-only: an administrator " +
+					"sets or clears the pin in the admin UI or with a PATCH of `remote.ssh_host_key` in the Admin API " +
+					"(null clears it, so the next connection pins again); the provider never writes it.",
 				Attributes: map[string]schema.Attribute{
 					"algorithm":          schema.StringAttribute{Computed: true, MarkdownDescription: "Key algorithm, for example `ssh-ed25519`."},
 					"fingerprint_sha256": schema.StringAttribute{Computed: true, MarkdownDescription: "SHA-256 fingerprint (`SHA256:<base64>`)."},
@@ -357,6 +360,7 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"pinned_at": schema.StringAttribute{Computed: true, MarkdownDescription: "Time the key was pinned (RFC 3339)."},
 				},
 			},
+			"managed_by": managedByAttribute(),
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
 			"updated_at": updatedAtAttribute(),
@@ -369,6 +373,11 @@ func (r *applicationResource) Configure(_ context.Context, req resource.Configur
 }
 
 func (r *applicationResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	if r.c != nil {
+		if a, err := r.get(ctx, req.ID); err == nil {
+			importMarker(r.c, &resp.Diagnostics, fmt.Sprintf("application %q (%s)", a.Slug, req.ID), a.ManagedBy)
+		}
+	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
@@ -378,13 +387,21 @@ func isHTTPProtocol(p string) bool { return p == "http" || p == "https" }
 // family, ZeroRay resets the options of the old family, so options that
 // are not configured become unknown instead of keeping the prior state.
 func (r *applicationResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.State.Raw.IsNull() {
+		return
+	}
+	var state applicationModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	planManagedBy(ctx, r.c, state.what(), req, resp)
+	if req.Plan.Raw.IsNull() {
 		return
 	}
 	unknownOnUpdate(ctx, req, resp)
-	var plan, state, cfg applicationModel
+	var plan, cfg applicationModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -505,6 +522,7 @@ func (m *applicationModel) fill(ctx context.Context, a *adminapi.Application, di
 		diags.Append(d...)
 		m.SSHHostKey = v
 	}
+	m.ManagedBy = managedByValue(a.ManagedBy, diags)
 	m.ETag = stringValue(a.Etag)
 	m.CreatedAt = timeValue(a.CreatedAt)
 	m.UpdatedAt = timeValue(a.UpdatedAt)
@@ -567,6 +585,7 @@ func (r *applicationResource) Create(ctx context.Context, req resource.CreateReq
 		Protocol:    adminapi.ApplicationCreateProtocol(plan.Protocol.ValueString()),
 		RayGroupId:  group,
 		Enabled:     boolPtr(plan.Enabled),
+		ManagedBy:   r.c.ownMarker(),
 	}
 	body.Target.Host = target.Host.ValueString()
 	body.Target.Port = int(target.Port.ValueInt64())
@@ -654,7 +673,7 @@ func getApplication(ctx context.Context, c *client, rawID string) (*adminapi.App
 	if err = check("read application", err, res, http.StatusOK); err != nil {
 		return nil, err
 	}
-	return res.JSON200, nil
+	return jsonBody("read application", res.JSON200)
 }
 
 func (r *applicationResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -758,8 +777,11 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	warnForeignOnApply(&resp.Diagnostics, state.what(), state.ManagedBy, false)
 	var a *adminapi.Application
 	if changed {
+		// The marker goes only with another change, never alone.
+		body.ManagedBy = r.c.patchMarker(plan.ManagedBy, state.ManagedBy)
 		etag, ok := r.currentETag(ctx, state, &resp.Diagnostics)
 		if !ok {
 			return
@@ -770,7 +792,10 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 			addAPIError(&resp.Diagnostics, "Cannot update application", state.what(), err)
 			return
 		}
-		a = res.JSON200
+		if a, err = jsonBody("update application", res.JSON200); err != nil {
+			addAPIError(&resp.Diagnostics, "Cannot update application", state.what(), err)
+			return
+		}
 	} else {
 		// Nothing to send.
 		if a, err = r.get(ctx, state.ID.ValueString()); err != nil {
@@ -803,15 +828,18 @@ func (r *applicationResource) Delete(ctx context.Context, req resource.DeleteReq
 	res, err := r.c.api.DeleteApplicationWithResponse(ctx, id, &adminapi.DeleteApplicationParams{IfMatch: etag})
 	if err = check("delete application", err, res, http.StatusNoContent); err != nil && !isNotFound(err) {
 		addAPIError(&resp.Diagnostics, "Cannot delete application", state.what(), err)
+		return
 	}
+	warnForeignOnApply(&resp.Diagnostics, state.what(), state.ManagedBy, true)
 }
 
 // currentETag returns the ETag to send in If-Match for a write based on
 // state. The policy assignment (zeroray_application_policy) changes the
 // application's ETag without touching an attribute this resource manages,
 // so when the stored ETag is stale the application is read again: if every
-// managed attribute still matches the state, the new ETag is used; any
-// other change fails with the drift message of FR-ADM-06 and nothing is
+// managed attribute and the ownership marker still match the state, the new
+// ETag is used (a changed marker could be another tool's claim, which the
+// provider must not overwrite); any other change fails with the drift message of FR-ADM-06 and nothing is
 // written. An application that no longer exists returns "".
 func (r *applicationResource) currentETag(ctx context.Context, state applicationModel, diags *diag.Diagnostics) (string, bool) {
 	a, err := r.get(ctx, state.ID.ValueString())
@@ -832,7 +860,8 @@ func (r *applicationResource) currentETag(ctx context.Context, state application
 	}
 	same := cur.Name.Equal(state.Name) && cur.Description.Equal(state.Description) && cur.Slug.Equal(state.Slug) &&
 		cur.Protocol.Equal(state.Protocol) && cur.Target.Equal(state.Target) && cur.RayGroupID.Equal(state.RayGroupID) &&
-		cur.Enabled.Equal(state.Enabled) && cur.HTTP.Equal(state.HTTP) && cur.Remote.Equal(state.Remote)
+		cur.Enabled.Equal(state.Enabled) && cur.HTTP.Equal(state.HTTP) && cur.Remote.Equal(state.Remote) &&
+		cur.ManagedBy.Equal(state.ManagedBy)
 	if !same || a.Etag == nil {
 		addAPIError(diags, "Application changed outside this configuration", state.what(),
 			&apiError{Op: "check application", Status: http.StatusPreconditionFailed, Body: "managed attributes differ from the state"})

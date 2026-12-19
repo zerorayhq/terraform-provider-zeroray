@@ -35,7 +35,16 @@ output "datacenter_rays_online" {
 - `created_at` (String) Creation time (RFC 3339).
 - `description` (String) Free-text description.
 - `etag` (String) Entity tag of the last read.
+- `managed_by` (Attributes) Ownership marker of the object (`managed_by` in the Admin API, ADR-0085), or null when no tool claims it or ZeroRay is older than Admin API 1.1.0. The provider sets `tool` = `opentofu` and the provider argument `managed_by_id` as `id` when it creates the object, and writes its marker again with the next change it applies to an object that has none. It never changes the marker of another tool, such as the Kubernetes operator (`kubernetes-operator`): plan, apply and import warn instead. (see [below for nested schema](#nestedatt--managed_by))
 - `name` (String) Name, unique per installation.
 - `online_count` (Number) Rays online now.
 - `ray_count` (Number) Enrolled rays.
 - `updated_at` (String) Time of the last change (RFC 3339).
+
+<a id="nestedatt--managed_by"></a>
+### Nested Schema for `managed_by`
+
+Read-Only:
+
+- `id` (String) The tool's own reference to the object that owns the resource, or null.
+- `tool` (String) The managing tool, for example `opentofu` or `kubernetes-operator`.

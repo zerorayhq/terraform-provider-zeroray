@@ -56,10 +56,20 @@ resource "zeroray_policy" "engineering" {
 - `created_at` (String) Creation time (RFC 3339).
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `id` (String) ID of the policy (UUIDv7), assigned by ZeroRay. Use it to import the resource.
+- `managed_by` (Attributes) Ownership marker of the object (`managed_by` in the Admin API, ADR-0085), or null when no tool claims it or ZeroRay is older than Admin API 1.1.0. The provider sets `tool` = `opentofu` and the provider argument `managed_by_id` as `id` when it creates the object, and writes its marker again with the next change it applies to an object that has none. It never changes the marker of another tool, such as the Kubernetes operator (`kubernetes-operator`): plan, apply and import warn instead. (see [below for nested schema](#nestedatt--managed_by))
 - `updated_at` (String) Time of the last change (RFC 3339).
 - `updated_by` (String) Who made the last change (email address or API token name), or null.
 - `used_by` (Attributes) Where the policy is used, or null. (see [below for nested schema](#nestedatt--used_by))
 - `version` (Number) Current policy version; every document change creates a new one.
+
+<a id="nestedatt--managed_by"></a>
+### Nested Schema for `managed_by`
+
+Read-Only:
+
+- `id` (String) The tool's own reference to the object that owns the resource, or null.
+- `tool` (String) The managing tool, for example `opentofu` or `kubernetes-operator`.
+
 
 <a id="nestedatt--used_by"></a>
 ### Nested Schema for `used_by`

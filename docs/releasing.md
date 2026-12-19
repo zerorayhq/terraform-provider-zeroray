@@ -15,9 +15,11 @@ REPO=zerorayhq/terraform-provider-zeroray
 
 `.github/workflows/release.yml` runs when a tag `v*` is pushed:
 
-1. `ci.yml` (build, vet, lint, unit tests with OpenTofu and Terraform, generated-code check) and `acceptance.yml`
+1. The job `Admin API pinned to a release tag` fails the release unless `ref` in `api/openapi/SOURCE` is a `v*` tag of
+   `zerorayhq/zeroray` (not a branch or a bare commit).
+2. `ci.yml` (build, vet, lint, unit tests with OpenTofu and Terraform, generated-code check) and `acceptance.yml`
    (ZeroRay on k3d, `TestAcc*`, the examples) run for the tagged commit.
-2. Only when both pass, the job `goreleaser` starts in the GitHub environment `release`, imports the key from the
+3. Only when both pass, the job `goreleaser` starts in the GitHub environment `release`, imports the key from the
    environment secrets `GPG_PRIVATE_KEY` and `PASSPHRASE` and runs GoReleaser, which creates a **draft** GitHub release
    with the assets both registries read:
    - `terraform-provider-zeroray_<version>_<os>_<arch>.zip` for darwin, linux, freebsd and windows (amd64, arm64,
@@ -113,6 +115,9 @@ gh api -X PUT "orgs/zerorayhq/public_members/$(gh api user --jq .login)"
 
 ## 5. Tag the release
 
+Before tagging, make sure `api/openapi/SOURCE` pins a ZeroRay release tag (`ref=v...`); if it does not, run
+`scripts/refresh-admin-api.sh <ZeroRay tag>` and merge the result first, or the release workflow fails.
+
 ```sh
 git fetch origin && git switch main && git pull --ff-only
 git tag -a v0.1.0 -m "v0.1.0"
@@ -180,7 +185,8 @@ Check with Terraform 1.11 or later: the same `main.tf` as above and `terraform i
 
 ## After the first release
 
-- Update the status line in `README.md` and move the `Unreleased` entries of `CHANGELOG.md` under the version.
+- Update the status line in `README.md` and move the `Unreleased` entries of `CHANGELOG.md` under a heading
+  `## <version> (YYYY-MM-DD)` with the date of the tag in UTC (the convention in the header of `CHANGELOG.md`).
 - State the supported ZeroRay versions in the release notes and in `README.md`, "Supported ZeroRay versions", as
   "Admin API v1, `info.version` 1.N or later" (ADR-0083 decision 7 of zerorayhq/zeroray, proposed), and keep the sentence in the
   provider description (`internal/provider/provider.go`, rendered into `docs/index.md`) in line with it.
@@ -197,13 +203,13 @@ released and freezes Admin API v1**, that is, once the compatibility baseline of
 
 Checklist, in order:
 
-1. **ZeroRay 1.0.0 freezes Admin API v1.** ADR-0083 is accepted, ZeroRay `v1.0.0` is released, and the baseline
-   pull request (`make api-baseline RELEASE=v1.0.0`) is merged, so `api/compat/baseline/baseline.yaml` says
-   `release: v1.0.0`.
-2. **Release candidate.** While ZeroRay prepares 1.0.0, run the acceptance workflow against its release candidate
+1. **Release candidate.** While ZeroRay prepares 1.0.0, run the acceptance workflow against its release candidate
    (`gh workflow run acceptance.yml --repo "$REPO" -f zeroray_ref=v1.0.0-rc.<n>`), and fix what fails in the provider
    or, through a `contract-change` issue, in the Admin API before the baseline is set. A breaking change wanted for
    v1 must land before the 1.0.0 baseline (ADR-0083 decision 8).
+2. **ZeroRay 1.0.0 freezes Admin API v1.** ADR-0083 is accepted, ZeroRay `v1.0.0` is released, and the baseline
+   pull request (`make api-baseline RELEASE=v1.0.0`) is merged, so `api/compat/baseline/baseline.yaml` says
+   `release: v1.0.0`.
 3. **Vendor the 1.0.0 contract.** `scripts/refresh-admin-api.sh v1.0.0` and `make generate docs test`:
    `api/openapi/SOURCE` names `v1.0.0`, `admin.yaml` has `info.version` 1.0.0 or later, and the acceptance workflow
    installs ZeroRay 1.0.0 from then on.
@@ -216,9 +222,10 @@ Checklist, in order:
    (ADR-0083 decision 7).
 6. **Acceptance against 1.0.0.** The acceptance workflow passes for the release commit with ZeroRay 1.0.0 (the
    release workflow runs it again for the tag).
-7. **CHANGELOG.** The `Unreleased` entries move under `1.0.0`, with a line that states the supported versions and
-   the provider's own promise from 1.0 on: no attribute, resource or data source is removed or renamed, and no
-   default or meaning changes, within 1.x; a breaking change needs provider 2.0.
+7. **CHANGELOG.** The `Unreleased` entries move under `## 1.0.0 (YYYY-MM-DD)` (the convention in the header of
+   `CHANGELOG.md`), with a line that states the supported versions and the provider's own promise from 1.0 on: no
+   attribute, resource or data source is removed or renamed, and no default or meaning changes, within 1.x; a
+   breaking change needs provider 2.0.
 8. **Supported versions.** `README.md`, "Supported ZeroRay versions", gets the row
 
    | Provider | ZeroRay | Admin API | OpenTofu | Terraform |
@@ -228,4 +235,4 @@ Checklist, in order:
    and the provider description in `internal/provider/provider.go` (rendered into `docs/index.md` by `make docs`)
    and the release notes say the same.
 9. **Tag.** Optionally tag a provider pre-release first (`v1.0.0-rc.1`, published as a pre-release), then `v1.0.0`
-   as in steps 5 and 6. The registries pick it up without a new submission.
+   as in the release steps [5](#5-tag-the-release) and [6](#6-check-and-publish-the-draft-release) above. The registries pick it up without a new submission.

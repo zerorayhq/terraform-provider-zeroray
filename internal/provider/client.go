@@ -27,6 +27,9 @@ import (
 // data sources.
 type client struct {
 	api *adminapi.ClientWithResponses
+	// managedByID is the provider argument managed_by_id: the id of the
+	// ownership marker the provider writes (managed_by.go), or "".
+	managedByID string
 }
 
 func newClient(base, token, userAgent string, hc *http.Client) (*client, error) {
@@ -94,6 +97,16 @@ func check(op string, err error, res any, want int) error {
 		return nil
 	}
 	return apiErrorFrom(op, resp, body)
+}
+
+// jsonBody returns the decoded JSON body of a successful response, or an
+// error when the response carried none (for example a body that is not
+// application/json), so that callers never dereference a nil body.
+func jsonBody[T any](op string, v *T) (*T, error) {
+	if v == nil {
+		return nil, fmt.Errorf("%s: the response has status 200 but no JSON body", op)
+	}
+	return v, nil
 }
 
 // apiErrorFrom builds the *apiError of a response with an unexpected

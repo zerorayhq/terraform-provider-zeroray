@@ -49,12 +49,13 @@ output "bastion_host_key" {
 - `etag` (String) Entity tag of the last read.
 - `hostname` (String) Public host name, derived from the slug.
 - `http` (Attributes) Options for protocols `http` and `https`; rejected for other protocols. (see [below for nested schema](#nestedatt--http))
+- `managed_by` (Attributes) Ownership marker of the object (`managed_by` in the Admin API, ADR-0085), or null when no tool claims it or ZeroRay is older than Admin API 1.1.0. The provider sets `tool` = `opentofu` and the provider argument `managed_by_id` as `id` when it creates the object, and writes its marker again with the next change it applies to an object that has none. It never changes the marker of another tool, such as the Kubernetes operator (`kubernetes-operator`): plan, apply and import warn instead. (see [below for nested schema](#nestedatt--managed_by))
 - `policy_id` (String) ID of the assigned policy, or null when none is assigned. Set it with `zeroray_application_policy` (Policy Administrator).
 - `protocol` (String) One of `http`, `https`, `rdp`, `vnc`, `ssh`, `telnet`.
 - `ray_group_id` (String) ID of the ray group whose rays dial the target.
 - `remote` (Attributes) Options for protocols `rdp`, `vnc`, `ssh` and `telnet`; rejected for `http` and `https`. (see [below for nested schema](#nestedatt--remote))
 - `slug` (String) DNS label, unique per installation; the application is published at `<slug>.<base domain>` (FR-ACC-02).
-- `ssh_host_key` (Attributes) SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and clears the pin when the target host or port or the protocol changes. Read-only. (see [below for nested schema](#nestedatt--ssh_host_key))
+- `ssh_host_key` (Attributes) SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and clears the pin when the target host or port or the protocol changes. Read-only: an administrator sets or clears the pin in the admin UI or with a PATCH of `remote.ssh_host_key` in the Admin API (null clears it, so the next connection pins again); the provider never writes it. (see [below for nested schema](#nestedatt--ssh_host_key))
 - `target` (Attributes) Target address as seen from the rays of the group (FR-CON-04). (see [below for nested schema](#nestedatt--target))
 - `updated_at` (String) Time of the last change (RFC 3339).
 
@@ -70,6 +71,15 @@ Read-Only:
 - `request_timeout_seconds` (Number) Request timeout toward the target.
 - `tls_server_name` (String) Server name sent in TLS to the target and verified in its certificate.
 - `tls_verify` (Boolean) Verify the target's certificate for protocol `https` (FR-ACC-07).
+
+
+<a id="nestedatt--managed_by"></a>
+### Nested Schema for `managed_by`
+
+Read-Only:
+
+- `id` (String) The tool's own reference to the object that owns the resource, or null.
+- `tool` (String) The managing tool, for example `opentofu` or `kubernetes-operator`.
 
 
 <a id="nestedatt--remote"></a>

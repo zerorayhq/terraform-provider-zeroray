@@ -96,8 +96,9 @@ variable "jump_host_password" {
 - `etag` (String) Entity tag of the last read. Updates and deletes send it in `If-Match`, so a change made outside this configuration fails the apply with HTTP 412 instead of being overwritten.
 - `hostname` (String) Public host name, derived from the slug.
 - `id` (String) ID of the application (UUIDv7), assigned by ZeroRay. Use it to import the resource.
+- `managed_by` (Attributes) Ownership marker of the object (`managed_by` in the Admin API, ADR-0085), or null when no tool claims it or ZeroRay is older than Admin API 1.1.0. The provider sets `tool` = `opentofu` and the provider argument `managed_by_id` as `id` when it creates the object, and writes its marker again with the next change it applies to an object that has none. It never changes the marker of another tool, such as the Kubernetes operator (`kubernetes-operator`): plan, apply and import warn instead. (see [below for nested schema](#nestedatt--managed_by))
 - `policy_id` (String) ID of the assigned policy, or null when none is assigned. Set it with `zeroray_application_policy` (Policy Administrator).
-- `ssh_host_key` (Attributes) SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and clears the pin when the target host or port or the protocol changes. Read-only. (see [below for nested schema](#nestedatt--ssh_host_key))
+- `ssh_host_key` (Attributes) SSH host key pinned on first use (`remote.ssh_host_key` in the Admin API), or null until the first SSH connection reports one. ZeroRay refuses a target that presents another key, and clears the pin when the target host or port or the protocol changes. Read-only: an administrator sets or clears the pin in the admin UI or with a PATCH of `remote.ssh_host_key` in the Admin API (null clears it, so the next connection pins again); the provider never writes it. (see [below for nested schema](#nestedatt--ssh_host_key))
 - `updated_at` (String) Time of the last change (RFC 3339).
 
 <a id="nestedatt--target"></a>
@@ -166,6 +167,15 @@ Optional:
 - `mode` (String) `off` (default), `on`, or `required` (the session does not start, or ends, when recording fails).
 - `retention_days` (Number) Retention of this application's recordings in days; null uses the settings default. Removing it from a configured `recording` block clears it in place.
 
+
+
+<a id="nestedatt--managed_by"></a>
+### Nested Schema for `managed_by`
+
+Read-Only:
+
+- `id` (String) The tool's own reference to the object that owns the resource, or null.
+- `tool` (String) The managing tool, for example `opentofu` or `kubernetes-operator`.
 
 
 <a id="nestedatt--ssh_host_key"></a>

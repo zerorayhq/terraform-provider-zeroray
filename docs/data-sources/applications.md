@@ -27,9 +27,11 @@ output "web_hostnames" {
 
 ### Optional
 
+- `managed_by_id` (String) Only applications whose `managed_by.id` is exactly this value. IDs are unique only within one tool, so set `managed_by_tool` too. Checked by the provider like `managed_by_tool`.
+- `managed_by_tool` (String) Only applications whose `managed_by.tool` is exactly this value, for example `opentofu` or `kubernetes-operator`. The provider checks the marker of every item itself, so the filter also holds against a ZeroRay older than Admin API 1.1.0, which ignores it (and then returns no marker).
 - `policy_id` (String) Only applications with this policy.
 - `protocol` (String) Only applications with this protocol. Values known to this provider: `http`, `https`, `rdp`, `vnc`, `ssh`, `telnet`. Other values are passed to ZeroRay unchanged, so a protocol that a newer ZeroRay added can be used (ADR-0083).
-- `query` (String) Free-text search in name, slug and host name.
+- `query` (String) Case-insensitive substring of the name.
 - `ray_group_id` (String) Only applications of this ray group.
 
 ### Read-Only
@@ -45,6 +47,7 @@ Read-Only:
 - `enabled` (Boolean) Whether the application is published.
 - `hostname` (String) Public host name.
 - `id` (String) Application ID.
+- `managed_by` (Attributes) Ownership marker (`managed_by`, ADR-0085), or null when no tool claims the object or ZeroRay is older than Admin API 1.1.0. (see [below for nested schema](#nestedatt--applications--managed_by))
 - `name` (String) Display name.
 - `policy_id` (String) Assigned policy ID, or null.
 - `protocol` (String) Protocol.
@@ -52,3 +55,11 @@ Read-Only:
 - `slug` (String) Slug.
 - `target_host` (String) Target host.
 - `target_port` (Number) Target port.
+
+<a id="nestedatt--applications--managed_by"></a>
+### Nested Schema for `applications.managed_by`
+
+Read-Only:
+
+- `id` (String) The tool's own reference to the object that owns the resource, or null.
+- `tool` (String) The managing tool, for example `opentofu` or `kubernetes-operator`.

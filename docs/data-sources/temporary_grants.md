@@ -43,9 +43,11 @@ output "intranet_grant_users" {
 Read-Only:
 
 - `access_request_id` (String) The access request that created the grant.
+- `allowed_actions` (List of String) Actions the API token may take on the grant now, for example `revoke`. Values a newer ZeroRay adds are passed through unchanged (ADR-0083).
 - `application_id` (String) Application ID.
 - `application_name` (String) Application name.
 - `approved_by` (Attributes) Who approved the access request. (see [below for nested schema](#nestedatt--temporary_grants--approved_by))
+- `etag` (String) Entity tag of the grant; `If-Match` of the revoke action in the Admin API is optional.
 - `id` (String) Temporary grant ID.
 - `not_after` (String) End of the grant, exclusive (RFC 3339).
 - `not_before` (String) Start of the grant, the time of approval (RFC 3339).

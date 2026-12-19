@@ -34,6 +34,7 @@ const (
 	EnvCAFile   = "ZERORAY_CA_FILE"
 	EnvInsecure = "ZERORAY_INSECURE_SKIP_VERIFY"
 	EnvHTTP     = "ZERORAY_ALLOW_INSECURE_HTTP"
+	EnvManaged  = "ZERORAY_MANAGED_BY_ID"
 )
 
 // adminAPIPath is the base path of the Admin API (servers in admin.yaml).
@@ -61,6 +62,7 @@ type providerModel struct {
 	InsecureSkipVerify types.Bool   `tfsdk:"insecure_skip_verify"`
 	AllowInsecureHTTP  types.Bool   `tfsdk:"allow_insecure_http"`
 	RequestTimeout     types.Int64  `tfsdk:"request_timeout_seconds"`
+	ManagedByID        types.String `tfsdk:"managed_by_id"`
 }
 
 func (p *zerorayProvider) Metadata(_ context.Context, _ provider.MetadataRequest, resp *provider.MetadataResponse) {
@@ -78,7 +80,8 @@ func (p *zerorayProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 			"Supported ZeroRay versions: provider 0.1.x supports ZeroRay releases that serve Admin API v1, " +
 			"`info.version` 1.0.0 or later (ZeroRay v0.1.0 and later). The compatibility promise holds from ZeroRay " +
 			"1.0.0; before that, an approved breaking change is announced in the release notes (ADR-0083 of " +
-			"zerorayhq/zeroray, proposed).",
+			"zerorayhq/zeroray, proposed). The ownership marker `managed_by` needs Admin API 1.1.0 or later; an older " +
+			"ZeroRay ignores it, and the provider then shows no marker.",
 		Attributes: map[string]schema.Attribute{
 			"endpoint": schema.StringAttribute{
 				Optional: true,
@@ -118,6 +121,19 @@ func (p *zerorayProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 				Optional:            true,
 				MarkdownDescription: "Timeout of a single Admin API request in seconds. Defaults to 60.",
 			},
+			"managed_by_id": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "The `id` of the ownership marker (`managed_by`, ADR-0085 of zerorayhq/zeroray) that " +
+					"the provider writes as `{tool = \"opentofu\", id = <managed_by_id>}` on the applications, policies " +
+					"and ray groups it creates, for example the name of the workspace or repository, so that " +
+					"administrators can see where a resource is managed. At most 512 characters. The provider cannot see " +
+					"resource addresses, so the same value marks every resource of this provider configuration. Unset, " +
+					"the marker has no `id`. Changing it rewrites the `id` of the provider's own markers with the next " +
+					"change applied to each resource; the plan and import warn about a marker with another `id`, which can also " +
+					"mean that another configuration manages the resource. Unsetting it later keeps the existing `id` of " +
+					"the markers: the provider writes a marker without `id` only to objects that have none. Defaults to " +
+					"the environment variable `" + EnvManaged + "`.",
+			},
 		},
 	}
 }
@@ -135,6 +151,7 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 		{cfg.Endpoint, "endpoint"}, {cfg.APIToken, "api_token"}, {cfg.CABundlePEM, "ca_bundle_pem"},
 		{cfg.CABundleFile, "ca_bundle_file"}, {cfg.InsecureSkipVerify, "insecure_skip_verify"},
 		{cfg.AllowInsecureHTTP, "allow_insecure_http"}, {cfg.RequestTimeout, "request_timeout_seconds"},
+		{cfg.ManagedByID, "managed_by_id"},
 	} {
 		if a.v.IsUnknown() {
 			resp.Diagnostics.AddAttributeError(path.Root(a.name), "Unknown provider argument",
@@ -149,6 +166,7 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 	endpoint := stringOrEnv(cfg.Endpoint, EnvEndpoint)
 	token := stringOrEnv(cfg.APIToken, EnvAPIToken)
 	caFile := stringOrEnv(cfg.CABundleFile, EnvCAFile)
+	managedByID := stringOrEnv(cfg.ManagedByID, EnvManaged)
 	insecure := cfg.InsecureSkipVerify.ValueBool()
 	if cfg.InsecureSkipVerify.IsNull() {
 		if v, err := strconv.ParseBool(os.Getenv(EnvInsecure)); err == nil {
@@ -182,6 +200,10 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 		resp.Diagnostics.AddAttributeError(path.Root("ca_bundle_pem"), "Conflicting CA bundles",
 			"Set only one of ca_bundle_pem and ca_bundle_file ("+EnvCAFile+").")
 	}
+	if n := len([]rune(managedByID)); (!cfg.ManagedByID.IsNull() && n == 0) || n > 512 {
+		resp.Diagnostics.AddAttributeError(path.Root("managed_by_id"), "Invalid managed_by_id",
+			"managed_by_id ("+EnvManaged+") must have 1 to 512 characters (managed_by.id of the Admin API).")
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -212,6 +234,7 @@ func (p *zerorayProvider) Configure(ctx context.Context, req provider.ConfigureR
 		resp.Diagnostics.AddError("Cannot create the Admin API client", err.Error())
 		return
 	}
+	c.managedByID = managedByID
 	resp.ResourceData = c
 	resp.DataSourceData = c
 	resp.EphemeralResourceData = c

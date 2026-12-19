@@ -25,6 +25,9 @@ func TestRuntimeListDataSources(t *testing.T) {
 			"not_before": "2026-12-01T08:00:00Z", "not_after": "2026-12-01T16:00:00Z",
 			"revoked_at": nil, "revoked_by": nil, "revoke_reason": nil, "allowed_actions": []any{},
 		}
+		if status == "active" {
+			g["allowed_actions"] = []any{"revoke"}
+		}
 		if status == "revoked" {
 			g["revoked_at"], g["revoked_by"], g["revoke_reason"] = "2026-12-01T09:00:00Z", approver, "left the project"
 		}
@@ -77,6 +80,10 @@ data "zeroray_enrollment_tokens" "dataplane" {
 				resource.TestCheckResourceAttr("data.zeroray_temporary_grants.revoked", "temporary_grants.0.not_after", "2026-12-01T16:00:00Z"),
 				resource.TestCheckResourceAttr("data.zeroray_temporary_grants.all", "temporary_grants.0.status", "active"),
 				resource.TestCheckNoResourceAttr("data.zeroray_temporary_grants.all", "temporary_grants.0.revoked_by"),
+				resource.TestCheckResourceAttr("data.zeroray_temporary_grants.all", "temporary_grants.0.allowed_actions.#", "1"),
+				resource.TestCheckResourceAttr("data.zeroray_temporary_grants.all", "temporary_grants.0.allowed_actions.0", "revoke"),
+				resource.TestCheckResourceAttr("data.zeroray_temporary_grants.all", "temporary_grants.0.etag", `"r1"`),
+				resource.TestCheckResourceAttr("data.zeroray_temporary_grants.revoked", "temporary_grants.0.allowed_actions.#", "0"),
 				resource.TestCheckResourceAttr("data.zeroray_api_tokens.all", "api_tokens.#", "2"),
 				resource.TestCheckResourceAttr("data.zeroray_api_tokens.auditors", "api_tokens.#", "1"),
 				resource.TestCheckResourceAttr("data.zeroray_api_tokens.auditors", "api_tokens.0.name", "ci Auditor"),

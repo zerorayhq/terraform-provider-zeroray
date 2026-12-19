@@ -341,13 +341,13 @@ func newIdentityProviderDataSource() datasource.DataSource {
 func newRayGroupDataSource() datasource.DataSource {
 	return &singleDataSource{o: singleObject{
 		typeName: "ray_group", what: "ray group", newResource: newRayGroupResource,
-		read: func(ctx context.Context, c *client, id adminapi.ResourceId, _ *diag.Diagnostics) (any, error) {
+		read: func(ctx context.Context, c *client, id adminapi.ResourceId, diags *diag.Diagnostics) (any, error) {
 			res, err := c.api.GetRayGroupWithResponse(ctx, id)
 			if err = check("read ray group", err, res, http.StatusOK); err != nil {
 				return nil, err
 			}
 			m := &rayGroupModel{}
-			m.fill(res.JSON200)
+			m.fill(res.JSON200, diags)
 			return m, nil
 		},
 	}}

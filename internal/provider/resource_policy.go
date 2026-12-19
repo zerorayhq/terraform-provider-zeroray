@@ -30,6 +30,7 @@ import (
 var (
 	_ resource.ResourceWithConfigure   = (*policyResource)(nil)
 	_ resource.ResourceWithImportState = (*policyResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*policyResource)(nil)
 )
 
 type policyResource struct{ c *client }
@@ -46,6 +47,7 @@ type policyModel struct {
 	Version     types.Int64  `tfsdk:"version"`
 	UsedBy      types.Object `tfsdk:"used_by"`
 	UpdatedBy   types.String `tfsdk:"updated_by"`
+	ManagedBy   types.Object `tfsdk:"managed_by"`
 	ETag        types.String `tfsdk:"etag"`
 	CreatedAt   types.String `tfsdk:"created_at"`
 	UpdatedAt   types.String `tfsdk:"updated_at"`
@@ -116,6 +118,7 @@ func (r *policyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"updated_by": schema.StringAttribute{
 				Computed: true, MarkdownDescription: "Who made the last change (email address or API token name), or null.",
 			},
+			"managed_by": managedByAttribute(),
 			"etag":       etagAttribute(),
 			"created_at": createdAtAttribute(),
 			"updated_at": updatedAtAttribute(),
@@ -128,7 +131,31 @@ func (r *policyResource) Configure(_ context.Context, req resource.ConfigureRequ
 }
 
 func (r *policyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	if id, err := parseID(req.ID); err == nil && r.c != nil {
+		res, err := r.c.api.GetPolicyWithResponse(ctx, id)
+		if check("read policy", err, res, http.StatusOK) == nil {
+			p, err := jsonBody("read policy", res.JSON200)
+			if err != nil {
+				resp.Diagnostics.AddError("Cannot import policy", err.Error())
+				return
+			}
+			importMarker(r.c, &resp.Diagnostics, fmt.Sprintf("policy %q (%s)", p.Name, req.ID), p.ManagedBy)
+		}
+	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// ModifyPlan handles the ownership marker (planManagedBy).
+func (r *policyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() {
+		return
+	}
+	var state policyModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	planManagedBy(ctx, r.c, state.what(), req, resp)
 }
 
 func (m *policyModel) what() string {
@@ -163,6 +190,7 @@ func (m *policyModel) fill(ctx context.Context, p *adminapi.Policy, body []byte,
 	m.Version = intValue(p.Version)
 	m.UsedBy = policyUsedBy(ctx, p, diags)
 	m.UpdatedBy = stringValue(p.UpdatedBy)
+	m.ManagedBy = managedByValue(p.ManagedBy, diags)
 	m.ETag = stringValue(p.Etag)
 	m.CreatedAt = timeValue(p.CreatedAt)
 	m.UpdatedAt = timeValue(p.UpdatedAt)
@@ -229,6 +257,7 @@ func (r *policyResource) Create(ctx context.Context, req resource.CreateRequest,
 		Description: strPtr(plan.Description),
 		Kind:        adminapi.PolicyCreateKind(plan.Kind.ValueString()),
 		Enabled:     boolPtr(plan.Enabled),
+		ManagedBy:   r.c.ownMarker(),
 	}, ptr(plan.Document.ValueString()))
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("document"), "Invalid policy document", err.Error())
@@ -264,7 +293,12 @@ func (r *policyResource) Read(ctx context.Context, req resource.ReadRequest, res
 		addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
 		return
 	}
-	state.fill(ctx, res.JSON200, res.Body, &resp.Diagnostics)
+	p, err := jsonBody("read policy", res.JSON200)
+	if err != nil {
+		addAPIError(&resp.Diagnostics, "Cannot read policy", state.what(), err)
+		return
+	}
+	state.fill(ctx, p, res.Body, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -295,6 +329,11 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	var doc *string
 	if !jsonEqual(plan.Document.ValueString(), state.Document.ValueString()) {
 		doc, changed = ptr(plan.Document.ValueString()), true
+	}
+	warnForeignOnApply(&resp.Diagnostics, state.what(), state.ManagedBy, false)
+	if changed {
+		// The marker goes only with another change, never alone.
+		fields.ManagedBy = r.c.patchMarker(plan.ManagedBy, state.ManagedBy)
 	}
 	var (
 		p   *adminapi.Policy
@@ -330,6 +369,11 @@ func (r *policyResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 	// Keep the configured document string; fill replaces it only when the
 	// API returned a different document.
+	if p == nil {
+		addAPIError(&resp.Diagnostics, "Cannot update policy", state.what(),
+			fmt.Errorf("update policy: the response has status 200 but no JSON body"))
+		return
+	}
 	plan.fill(ctx, p, raw, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -348,7 +392,9 @@ func (r *policyResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	res, err := r.c.api.DeletePolicyWithResponse(ctx, id, &adminapi.DeletePolicyParams{IfMatch: state.ETag.ValueString()})
 	if err = check("delete policy", err, res, http.StatusNoContent); err != nil && !isNotFound(err) {
 		addAPIError(&resp.Diagnostics, "Cannot delete policy", state.what(), err)
+		return
 	}
+	warnForeignOnApply(&resp.Diagnostics, state.what(), state.ManagedBy, true)
 }
 
 // jsonObjectValidator checks that a string attribute holds a JSON object.

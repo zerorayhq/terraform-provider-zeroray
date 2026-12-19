@@ -63,11 +63,13 @@ type applicationsDataSource struct{ baseDataSource }
 func newApplicationsDataSource() datasource.DataSource { return &applicationsDataSource{} }
 
 type applicationsModel struct {
-	Protocol     types.String          `tfsdk:"protocol"`
-	RayGroupID   types.String          `tfsdk:"ray_group_id"`
-	PolicyID     types.String          `tfsdk:"policy_id"`
-	Query        types.String          `tfsdk:"query"`
-	Applications []applicationListItem `tfsdk:"applications"`
+	Protocol      types.String          `tfsdk:"protocol"`
+	RayGroupID    types.String          `tfsdk:"ray_group_id"`
+	PolicyID      types.String          `tfsdk:"policy_id"`
+	Query         types.String          `tfsdk:"query"`
+	ManagedByTool types.String          `tfsdk:"managed_by_tool"`
+	ManagedByID   types.String          `tfsdk:"managed_by_id"`
+	Applications  []applicationListItem `tfsdk:"applications"`
 }
 
 type applicationListItem struct {
@@ -82,6 +84,7 @@ type applicationListItem struct {
 	RayGroupID  types.String `tfsdk:"ray_group_id"`
 	PolicyID    types.String `tfsdk:"policy_id"`
 	Enabled     types.Bool   `tfsdk:"enabled"`
+	ManagedBy   types.Object `tfsdk:"managed_by"`
 }
 
 func (d *applicationsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -91,7 +94,7 @@ func (d *applicationsDataSource) Metadata(_ context.Context, req datasource.Meta
 func (d *applicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Lists applications, optionally filtered.",
-		Attributes: map[string]schema.Attribute{
+		Attributes: managedByFilterAttributes(map[string]schema.Attribute{
 			"protocol": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "Only applications with this protocol. Values known to this provider: " +
@@ -100,7 +103,7 @@ func (d *applicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 			},
 			"ray_group_id": optionalID("Only applications of this ray group."),
 			"policy_id":    optionalID("Only applications with this policy."),
-			"query":        schema.StringAttribute{Optional: true, MarkdownDescription: "Free-text search in name, slug and host name."},
+			"query":        schema.StringAttribute{Optional: true, MarkdownDescription: "Case-insensitive substring of the name."},
 			"applications": schema.ListNestedAttribute{
 				Computed:            true,
 				MarkdownDescription: "The matching applications.",
@@ -116,9 +119,10 @@ func (d *applicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 					"ray_group_id": computedString("Ray group ID."),
 					"policy_id":    computedString("Assigned policy ID, or null."),
 					"enabled":      computedBool("Whether the application is published."),
+					"managed_by":   managedByListAttribute(),
 				}},
 			},
-		},
+		}, "applications"),
 	}
 }
 
@@ -129,11 +133,14 @@ func (d *applicationsDataSource) Read(ctx context.Context, req datasource.ReadRe
 		return
 	}
 	params := adminapi.ListApplicationsParams{
-		RayGroupId: optionalUUID(m.RayGroupID, "ray_group_id", &resp.Diagnostics),
-		PolicyId:   optionalUUID(m.PolicyID, "policy_id", &resp.Diagnostics),
-		Q:          strPtr(m.Query),
-		Limit:      ptr(pageLimit),
+		RayGroupId:    optionalUUID(m.RayGroupID, "ray_group_id", &resp.Diagnostics),
+		PolicyId:      optionalUUID(m.PolicyID, "policy_id", &resp.Diagnostics),
+		Q:             strPtr(m.Query),
+		ManagedByTool: strPtr(m.ManagedByTool),
+		ManagedById:   strPtr(m.ManagedByID),
+		Limit:         ptr(pageLimit),
 	}
+	owner := newManagedByFilter(m.ManagedByTool, m.ManagedByID)
 	if p := strPtr(m.Protocol); p != nil {
 		params.Protocol = ptr(adminapi.ListApplicationsParamsProtocol(*p))
 	}
@@ -154,11 +161,15 @@ func (d *applicationsDataSource) Read(ctx context.Context, req datasource.ReadRe
 	}
 	m.Applications = make([]applicationListItem, 0, len(items))
 	for _, a := range items {
+		if !owner.matches(a.ManagedBy) {
+			continue
+		}
 		m.Applications = append(m.Applications, applicationListItem{
 			ID: idValue(a.Id), Name: types.StringValue(a.Name), Description: optionalString(a.Description),
 			Slug: types.StringValue(a.Slug), Hostname: stringValue(a.Hostname), Protocol: types.StringValue(string(a.Protocol)),
 			TargetHost: types.StringValue(a.Target.Host), TargetPort: types.Int64Value(int64(a.Target.Port)),
 			RayGroupID: types.StringValue(a.RayGroupId.String()), PolicyID: idValue(a.PolicyId), Enabled: types.BoolValue(a.Enabled),
+			ManagedBy: managedByValue(a.ManagedBy, &resp.Diagnostics),
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -171,9 +182,11 @@ type policiesDataSource struct{ baseDataSource }
 func newPoliciesDataSource() datasource.DataSource { return &policiesDataSource{} }
 
 type policiesModel struct {
-	Kind     types.String     `tfsdk:"kind"`
-	Query    types.String     `tfsdk:"query"`
-	Policies []policyListItem `tfsdk:"policies"`
+	Kind          types.String     `tfsdk:"kind"`
+	Query         types.String     `tfsdk:"query"`
+	ManagedByTool types.String     `tfsdk:"managed_by_tool"`
+	ManagedByID   types.String     `tfsdk:"managed_by_id"`
+	Policies      []policyListItem `tfsdk:"policies"`
 }
 
 type policyListItem struct {
@@ -184,6 +197,7 @@ type policyListItem struct {
 	Enabled     types.Bool   `tfsdk:"enabled"`
 	Version     types.Int64  `tfsdk:"version"`
 	Document    types.String `tfsdk:"document"`
+	ManagedBy   types.Object `tfsdk:"managed_by"`
 }
 
 func (d *policiesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -193,13 +207,13 @@ func (d *policiesDataSource) Metadata(_ context.Context, req datasource.Metadata
 func (d *policiesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Lists policies, optionally filtered.",
-		Attributes: map[string]schema.Attribute{
+		Attributes: managedByFilterAttributes(map[string]schema.Attribute{
 			"kind": schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "Only policies of this kind. Values known to this provider: `policy`, `sub_policy`. " +
 					"Other values are passed to ZeroRay unchanged (ADR-0083).",
 			},
-			"query": schema.StringAttribute{Optional: true, MarkdownDescription: "Free-text search in the name."},
+			"query": schema.StringAttribute{Optional: true, MarkdownDescription: "Case-insensitive substring of the name."},
 			"policies": schema.ListNestedAttribute{
 				Computed:            true,
 				MarkdownDescription: "The matching policies.",
@@ -211,9 +225,10 @@ func (d *policiesDataSource) Schema(_ context.Context, _ datasource.SchemaReques
 					"enabled":     computedBool("Whether the policy is enabled."),
 					"version":     computedInt("Current version."),
 					"document":    computedString("Policy document as JSON."),
+					"managed_by":  managedByListAttribute(),
 				}},
 			},
-		},
+		}, "policies"),
 	}
 }
 
@@ -223,7 +238,10 @@ func (d *policiesDataSource) Read(ctx context.Context, req datasource.ReadReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	params := adminapi.ListPoliciesParams{Q: strPtr(m.Query), Limit: ptr(pageLimit)}
+	params := adminapi.ListPoliciesParams{
+		Q: strPtr(m.Query), ManagedByTool: strPtr(m.ManagedByTool), ManagedById: strPtr(m.ManagedByID), Limit: ptr(pageLimit),
+	}
+	owner := newManagedByFilter(m.ManagedByTool, m.ManagedByID)
 	if k := strPtr(m.Kind); k != nil {
 		params.Kind = ptr(adminapi.ListPoliciesParamsKind(*k))
 	}
@@ -241,6 +259,9 @@ func (d *policiesDataSource) Read(ctx context.Context, req datasource.ReadReques
 	}
 	m.Policies = make([]policyListItem, 0, len(items))
 	for _, p := range items {
+		if !owner.matches(p.ManagedBy) {
+			continue
+		}
 		doc, err := json.Marshal(p.Document)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot encode a policy document", err.Error())
@@ -249,7 +270,7 @@ func (d *policiesDataSource) Read(ctx context.Context, req datasource.ReadReques
 		m.Policies = append(m.Policies, policyListItem{
 			ID: idValue(p.Id), Name: types.StringValue(p.Name), Description: optionalString(p.Description),
 			Kind: types.StringValue(string(p.Kind)), Enabled: types.BoolValue(p.Enabled), Version: intValue(p.Version),
-			Document: types.StringValue(string(doc)),
+			Document: types.StringValue(string(doc)), ManagedBy: managedByValue(p.ManagedBy, &resp.Diagnostics),
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
@@ -262,7 +283,9 @@ type rayGroupsDataSource struct{ baseDataSource }
 func newRayGroupsDataSource() datasource.DataSource { return &rayGroupsDataSource{} }
 
 type rayGroupsModel struct {
-	RayGroups []rayGroupListItem `tfsdk:"ray_groups"`
+	ManagedByTool types.String       `tfsdk:"managed_by_tool"`
+	ManagedByID   types.String       `tfsdk:"managed_by_id"`
+	RayGroups     []rayGroupListItem `tfsdk:"ray_groups"`
 }
 
 type rayGroupListItem struct {
@@ -272,6 +295,7 @@ type rayGroupListItem struct {
 	RayCount         types.Int64  `tfsdk:"ray_count"`
 	OnlineCount      types.Int64  `tfsdk:"online_count"`
 	ApplicationCount types.Int64  `tfsdk:"application_count"`
+	ManagedBy        types.Object `tfsdk:"managed_by"`
 }
 
 func (d *rayGroupsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -280,11 +304,11 @@ func (d *rayGroupsDataSource) Metadata(_ context.Context, req datasource.Metadat
 
 func (d *rayGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Lists all ray groups.",
-		Attributes: map[string]schema.Attribute{
+		MarkdownDescription: "Lists ray groups, optionally filtered by their ownership marker.",
+		Attributes: managedByFilterAttributes(map[string]schema.Attribute{
 			"ray_groups": schema.ListNestedAttribute{
 				Computed:            true,
-				MarkdownDescription: "The ray groups.",
+				MarkdownDescription: "The matching ray groups.",
 				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 					"id":                computedString("Ray group ID."),
 					"name":              computedString("Name."),
@@ -292,14 +316,21 @@ func (d *rayGroupsDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 					"ray_count":         computedInt("Enrolled rays."),
 					"online_count":      computedInt("Rays online now."),
 					"application_count": computedInt("Applications assigned to the group."),
+					"managed_by":        managedByListAttribute(),
 				}},
 			},
-		},
+		}, "ray groups"),
 	}
 }
 
-func (d *rayGroupsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
-	params := adminapi.ListRayGroupsParams{Limit: ptr(pageLimit)}
+func (d *rayGroupsDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var m rayGroupsModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	params := adminapi.ListRayGroupsParams{ManagedByTool: strPtr(m.ManagedByTool), ManagedById: strPtr(m.ManagedByID), Limit: ptr(pageLimit)}
+	owner := newManagedByFilter(m.ManagedByTool, m.ManagedByID)
 	items, err := listAll(ctx, func(ctx context.Context, cursor *string) ([]adminapi.RayGroup, *string, error) {
 		params.Cursor = cursor
 		res, err := d.c.api.ListRayGroupsWithResponse(ctx, &params)
@@ -312,11 +343,15 @@ func (d *rayGroupsDataSource) Read(ctx context.Context, _ datasource.ReadRequest
 		addAPIError(&resp.Diagnostics, "Cannot list ray groups", "ray groups", err)
 		return
 	}
-	m := rayGroupsModel{RayGroups: make([]rayGroupListItem, 0, len(items))}
+	m.RayGroups = make([]rayGroupListItem, 0, len(items))
 	for _, g := range items {
+		if !owner.matches(g.ManagedBy) {
+			continue
+		}
 		m.RayGroups = append(m.RayGroups, rayGroupListItem{
 			ID: idValue(g.Id), Name: types.StringValue(g.Name), Description: optionalString(g.Description),
 			RayCount: intValue(g.RayCount), OnlineCount: intValue(g.OnlineCount), ApplicationCount: intValue(g.ApplicationCount),
+			ManagedBy: managedByValue(g.ManagedBy, &resp.Diagnostics),
 		})
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)

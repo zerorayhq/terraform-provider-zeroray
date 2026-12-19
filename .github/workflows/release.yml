@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Signed release for the OpenTofu and Terraform registries (FR-ADM-07).
-# Runs on version tags. The release is built only after the unit tests,
+# Runs on version tags. The release is refused unless api/openapi/SOURCE
+# pins a v* tag of zerorayhq/zeroray. It is built only after the unit tests,
 # lint, the generated-code check (ci.yml) and the acceptance tests on k3d
 # (acceptance.yml) pass for the tagged commit. The signing job runs in the
 # GitHub environment `release`, which holds the two secrets the owner
@@ -23,12 +24,33 @@ permissions:
   contents: read
 
 jobs:
+  # A release must be built against a released Admin API: api/openapi/SOURCE
+  # has to pin a v* tag of zerorayhq/zeroray, not a branch or a bare commit.
+  pinned-api:
+    name: Admin API pinned to a release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check api/openapi/SOURCE
+        run: |
+          ref=$(sed -n 's/^ref=//p' api/openapi/SOURCE)
+          case "$ref" in
+            v*) echo "Admin API pinned to the zerorayhq/zeroray tag $ref" ;;
+            *)
+              echo "::error file=api/openapi/SOURCE::api/openapi/SOURCE pins ref=${ref:-<none>}, which is not a v* release tag of zerorayhq/zeroray. Run scripts/refresh-admin-api.sh <ZeroRay tag>, merge the result and tag again (docs/releasing.md, step 5)."
+              exit 1
+              ;;
+          esac
+
   ci:
     name: CI
+    needs: [pinned-api]
     uses: ./.github/workflows/ci.yml
 
   acceptance:
     name: Acceptance
+    needs: [pinned-api]
     uses: ./.github/workflows/acceptance.yml
 
   goreleaser:
